@@ -7,7 +7,6 @@
     "name": "Vamsi Cherukuri"
   },
   "repository": "https://github.com/vamsicherukuri/prsquad",
-  "extensions": "extensions",
   "keywords": [
     "github-copilot-app",
     "supervised-agentic-workflow",
