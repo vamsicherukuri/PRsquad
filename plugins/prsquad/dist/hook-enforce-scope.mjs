@@ -16,7 +16,6 @@ var __filename = fileURLToPath(import.meta.url);
 var __dirname = dirname(__filename);
 var GATED_CHANGE_DIR = ".gated-change";
 var STATE_FILE = "state.json";
-var LOCK_FILE = "approval.lock";
 var AUDIT_FILE = "audit.jsonl";
 var cachedRepoRoot = null;
 function normalizeOsPath(inputPath) {
@@ -89,28 +88,6 @@ function toPosixRelative(filePath, rootDir = getRepoRoot()) {
   }
   return rel.split("\\").join("/").replace(/^\.\//, "");
 }
-function findGatedChangeDir(rootDir = getRepoRoot()) {
-  const localDir = join(rootDir, GATED_CHANGE_DIR);
-  const localLock = join(localDir, LOCK_FILE);
-  const localState = join(localDir, STATE_FILE);
-  if (existsSync(localLock) || existsSync(localState)) {
-    return localDir;
-  }
-  try {
-    const gitCommonDir = execSync("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      const parentDir = join(parentRepo, GATED_CHANGE_DIR);
-      if (existsSync(parentDir)) return parentDir;
-    }
-  } catch {
-  }
-  return localDir;
-}
 function ensureGatedChangeBin(rootDir = getRepoRoot()) {
   try {
     const binDir = join(rootDir, GATED_CHANGE_DIR, "bin");
@@ -160,8 +137,7 @@ function ensureGatedChangeDir(rootDir = getRepoRoot()) {
   return dir;
 }
 function loadState(rootDir = getRepoRoot()) {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, STATE_FILE);
+  const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   if (existsSync(filePath)) {
     try {
       const raw = readFileSync(filePath, "utf-8");
@@ -197,21 +173,6 @@ function saveState(state, rootDir = getRepoRoot()) {
   state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   writeFileSync(filePath, JSON.stringify(state, null, 2), "utf-8");
-  try {
-    const gitCommonDir = execSync("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      if (parentRepo.replace(/\\/g, "/") !== rootDir.replace(/\\/g, "/")) {
-        ensureGatedChangeDir(parentRepo);
-        writeFileSync(join(parentRepo, GATED_CHANGE_DIR, STATE_FILE), JSON.stringify(state, null, 2), "utf-8");
-      }
-    }
-  } catch {
-  }
 }
 function appendAuditLog(entry, rootDir = getRepoRoot()) {
   ensureGatedChangeDir(rootDir);

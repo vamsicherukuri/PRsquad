@@ -275,8 +275,7 @@ function ensureGatedChangeDir(rootDir = getRepoRoot()) {
   return dir;
 }
 function loadState(rootDir = getRepoRoot()) {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join2(searchDir, STATE_FILE);
+  const filePath = join2(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   if (existsSync2(filePath)) {
     try {
       const raw = readFileSync2(filePath, "utf-8");
@@ -312,21 +311,6 @@ function saveState(state, rootDir = getRepoRoot()) {
   state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   const filePath = join2(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   writeFileSync(filePath, JSON.stringify(state, null, 2), "utf-8");
-  try {
-    const gitCommonDir = execSync2("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      if (parentRepo.replace(/\\/g, "/") !== rootDir.replace(/\\/g, "/")) {
-        ensureGatedChangeDir(parentRepo);
-        writeFileSync(join2(parentRepo, GATED_CHANGE_DIR, STATE_FILE), JSON.stringify(state, null, 2), "utf-8");
-      }
-    }
-  } catch {
-  }
 }
 function appendAuditLog(entry, rootDir = getRepoRoot()) {
   ensureGatedChangeDir(rootDir);
@@ -1051,7 +1035,7 @@ async function main() {
     const prompt = toolArgs.prompt || input.toolArgs?.prompt || "";
     let issueNum = 1;
     const jsonNum = prompt.match(/"number"\s*:\s*(\d+)/);
-    const textNum = prompt.match(/(?:issue(?:\s*number)?\s*[:#`'"\s]*|#)\s*(\d+)/i);
+    const textNum = prompt.match(/(?:issue(?:\s*number)?\s*[:=#`'"\s]*|#)\s*(\d+)/i);
     const nameNum = String(toolArgs.name || "").match(/(?:issue-?|#)(\d+)/i);
     if (jsonNum) {
       issueNum = parseInt(jsonNum[1], 10);

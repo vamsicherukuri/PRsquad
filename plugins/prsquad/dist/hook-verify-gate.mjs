@@ -160,8 +160,7 @@ function ensureGatedChangeDir(rootDir = getRepoRoot()) {
   return dir;
 }
 function loadState(rootDir = getRepoRoot()) {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, STATE_FILE);
+  const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   if (existsSync(filePath)) {
     try {
       const raw = readFileSync(filePath, "utf-8");
@@ -197,25 +196,25 @@ function saveState(state, rootDir = getRepoRoot()) {
   state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   writeFileSync(filePath, JSON.stringify(state, null, 2), "utf-8");
-  try {
-    const gitCommonDir = execSync("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      if (parentRepo.replace(/\\/g, "/") !== rootDir.replace(/\\/g, "/")) {
-        ensureGatedChangeDir(parentRepo);
-        writeFileSync(join(parentRepo, GATED_CHANGE_DIR, STATE_FILE), JSON.stringify(state, null, 2), "utf-8");
-      }
-    }
-  } catch {
-  }
 }
 function loadApprovalLock(rootDir = getRepoRoot()) {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, LOCK_FILE);
+  let filePath = join(rootDir, GATED_CHANGE_DIR, LOCK_FILE);
+  if (!existsSync(filePath)) {
+    try {
+      const gitCommonDir = execSync("git rev-parse --git-common-dir", {
+        cwd: rootDir,
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"]
+      }).trim();
+      if (gitCommonDir) {
+        const parentLock = join(resolve(rootDir, gitCommonDir, ".."), GATED_CHANGE_DIR, LOCK_FILE);
+        if (existsSync(parentLock)) {
+          filePath = parentLock;
+        }
+      }
+    } catch {
+    }
+  }
   if (!existsSync(filePath)) {
     const state = loadState(rootDir);
     if (state.humanApproval && state.approvedScope) {

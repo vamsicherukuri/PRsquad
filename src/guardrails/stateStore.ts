@@ -217,11 +217,11 @@ export function ensureGatedChangeDir(rootDir: string = getRepoRoot()): string {
 }
 
 /**
- * Loads the current workflow state, or initializes a default state if not present.
+ * Loads the current workflow state strictly from the active repo/worktree root,
+ * or initializes a default state if not present.
  */
 export function loadState(rootDir: string = getRepoRoot()): WorkflowState {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, STATE_FILE);
+  const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   if (existsSync(filePath)) {
     try {
       const raw = readFileSync(filePath, "utf-8");
@@ -257,29 +257,13 @@ export function loadState(rootDir: string = getRepoRoot()): WorkflowState {
 }
 
 /**
- * Persists the workflow state to .gated-change/state.json.
+ * Persists the workflow state strictly to the active repo/worktree's .gated-change/state.json.
  */
 export function saveState(state: WorkflowState, rootDir: string = getRepoRoot()): void {
   ensureGatedChangeDir(rootDir);
   state.updatedAt = new Date().toISOString();
   const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   writeFileSync(filePath, JSON.stringify(state, null, 2), "utf-8");
-
-  // Synchronize to parent repo if running inside an isolated git worktree
-  try {
-    const gitCommonDir = execSync("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      if (parentRepo.replace(/\\/g, "/") !== rootDir.replace(/\\/g, "/")) {
-        ensureGatedChangeDir(parentRepo);
-        writeFileSync(join(parentRepo, GATED_CHANGE_DIR, STATE_FILE), JSON.stringify(state, null, 2), "utf-8");
-      }
-    }
-  } catch {}
 }
 
 /**
@@ -287,8 +271,22 @@ export function saveState(state: WorkflowState, rootDir: string = getRepoRoot())
  * Automatically invalidates stale locks if the issue number does not match current state.
  */
 export function loadApprovalLock(rootDir: string = getRepoRoot()): ApprovalLock | null {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, LOCK_FILE);
+  let filePath = join(rootDir, GATED_CHANGE_DIR, LOCK_FILE);
+  if (!existsSync(filePath)) {
+    try {
+      const gitCommonDir = execSync("git rev-parse --git-common-dir", {
+        cwd: rootDir,
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (gitCommonDir) {
+        const parentLock = join(resolve(rootDir, gitCommonDir, ".."), GATED_CHANGE_DIR, LOCK_FILE);
+        if (existsSync(parentLock)) {
+          filePath = parentLock;
+        }
+      }
+    } catch {}
+  }
   if (!existsSync(filePath)) {
     const state = loadState(rootDir);
     if (state.humanApproval && state.approvedScope) {

@@ -45,7 +45,7 @@ async function main() {
     // Extract issue number accurately
     let issueNum = 1;
     const jsonNum = prompt.match(/"number"\s*:\s*(\d+)/);
-    const textNum = prompt.match(/(?:issue(?:\s*number)?\s*[:#`'"\s]*|#)\s*(\d+)/i);
+    const textNum = prompt.match(/(?:issue(?:\s*number)?\s*[:=#`'"\s]*|#)\s*(\d+)/i);
     const nameNum = String(toolArgs.name || "").match(/(?:issue-?|#)(\d+)/i);
     if (jsonNum) {
       issueNum = parseInt(jsonNum[1], 10);
