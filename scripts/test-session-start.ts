@@ -318,6 +318,73 @@ async function runSessionStartSuite() {
         "Resumed session strictly preserves ARCHITECTING phase without resetting to INTAKE"
       );
 
+      // 4B2: New session requesting a DIFFERENT issue (#58) must NOT falsely resume #1 (or parent repo state)
+      const wtParent = fs.mkdtempSync(path.join(os.tmpdir(), "prsquad-wt-parent-"));
+      const wtChild = path.join(os.tmpdir(), `prsquad-wt-issue-58-${Date.now()}`);
+      try {
+        execSync("git init -b main", { cwd: wtParent, stdio: "ignore" });
+        execSync('git config user.name "Test"', { cwd: wtParent, stdio: "ignore" });
+        execSync('git config user.email "test@example.com"', { cwd: wtParent, stdio: "ignore" });
+        execSync("git remote add origin https://github.com/vamsicherukuri/StarReads.git", { cwd: wtParent, stdio: "ignore" });
+        fs.writeFileSync(path.join(wtParent, "README.md"), "init\n", "utf-8");
+        execSync("git add . && git commit -m init", { cwd: wtParent, stdio: "ignore" });
+        execSync(`git worktree add "${wtChild}" -b fix/issue-58`, { cwd: wtParent, stdio: "ignore" });
+
+        // Parent repo has #51 in ARCHITECTING (advanced phase)
+        const parentState = loadState(wtParent);
+        parentState.issue = { owner: "vamsicherukuri", repo: "StarReads", number: 51, title: "Old issue 51" };
+        parentState.phase = "ARCHITECTING";
+        saveState(parentState, wtParent);
+
+        // Child worktree has issue #58 cached OPEN (no state.json yet)
+        fs.mkdirSync(path.join(wtChild, ".gated-change"), { recursive: true });
+        fs.writeFileSync(
+          path.join(wtChild, ".gated-change", "issue-cache.json"),
+          JSON.stringify({
+            owner: "vamsicherukuri",
+            repo: "StarReads",
+            number: 58,
+            title: "Price sorting",
+            body: "Add price sorting options",
+            author: "vamsicherukuri",
+            labels: [],
+            state: "OPEN",
+          }),
+          "utf-8"
+        );
+
+        const outNewWorktree = execSync(`node "${distHookPath}"`, {
+          input: JSON.stringify({
+            sessionId: "sess-issue-58",
+            cwd: wtChild,
+            initialPrompt: "<copilot_issue_context>\nissue_repo_full_name: vamsicherukuri/StarReads\nissue_number: 58\n</copilot_issue_context>\nresolve this issue",
+            source: "new",
+          }),
+          encoding: "utf-8",
+          cwd: wtChild,
+          env: { ...process.env, NODE_ENV: "test", PRSQUAD_ALLOW_FIXTURES: "true" },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+
+        const parsedNewWt = JSON.parse(outNewWorktree.trim());
+        assert(parsedNewWt.decision === "allow", "sessionStart allows new worktree for issue #58");
+        assert(
+          !parsedNewWt.additionalContext.includes("SESSION RESUMED"),
+          "New worktree for #58 does NOT falsely resume parent repo's #51 workflow"
+        );
+        const newWtEnvelope = JSON.parse(parsedNewWt.additionalContext);
+        assert(newWtEnvelope.issue?.number === 58 && newWtEnvelope.nextStage === "INTAKE", "New worktree starts fresh INTAKE for issue #58");
+
+        const childStateAfter = loadState(wtChild);
+        const parentStateAfter = loadState(wtParent);
+        assert(childStateAfter.issue?.number === 58 && childStateAfter.phase === "INTAKE", "Child worktree state.json tracks issue #58 in INTAKE");
+        assert(parentStateAfter.issue?.number === 51 && parentStateAfter.phase === "ARCHITECTING", "Parent repo state.json remains isolated at issue #51 in ARCHITECTING");
+      } finally {
+        try { execSync(`git worktree remove --force "${wtChild}"`, { cwd: wtParent, stdio: "ignore" }); } catch {}
+        try { fs.rmSync(wtChild, { recursive: true, force: true }); } catch {}
+        try { fs.rmSync(wtParent, { recursive: true, force: true }); } catch {}
+      }
+
       // 4C: Generic session with NO issue detected (ISSUE_UNRESOLVED)
       // Reset state to clean
       preservedState.phase = "INTAKE";

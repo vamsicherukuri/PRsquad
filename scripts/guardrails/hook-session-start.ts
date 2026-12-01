@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fetchIssueDeterministic } from "../../src/guardrails/ingestIssue.js";
 import {
-  findGatedChangeDir,
+  GATED_CHANGE_DIR,
   getRepoRoot,
   loadState,
   normalizeOsPath,
@@ -56,13 +56,30 @@ export async function runSessionStart(input: HookInput = {}): Promise<void> {
     }
   }
 
-  // 2. Read existing workflow state read-only (do not create/mutate state.json before verifying issue is OPEN)
-  const gatedDir = findGatedChangeDir(repoRoot);
-  const hasExistingState = existsSync(join(gatedDir, STATE_FILE));
+  // 2. Read existing workflow state strictly from THIS worktree (read-only; never inherit parent repo state)
+  const localStateFile = join(repoRoot, GATED_CHANGE_DIR, STATE_FILE);
+  const hasExistingState = existsSync(localStateFile);
   const state: WorkflowState | undefined = hasExistingState ? loadState(repoRoot) : undefined;
 
-  // 3. Check session resume & advanced phase protection
-  if (state && (source === "resume" || (state.phase && StateController.isAdvancedPhase(state.phase)))) {
+  // 3. Resolve explicitly requested issue BEFORE deciding whether to resume an existing workflow
+  let requestedIssueNum: number | null = xmlIssueMatch ? parseInt(xmlIssueMatch[1], 10) : null;
+  if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
+    const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
+    remoteInfo.owner = extOwner;
+    remoteInfo.repo = extRepo;
+  }
+  if (!requestedIssueNum) {
+    requestedIssueNum = StateController.resolveIssueFromSession(effectiveCwd, initialPrompt, repoRoot, undefined);
+  }
+
+  // 4. Check session resume & advanced phase protection ONLY when matching the same issue
+  const stateIssueNum = state?.issue?.number || 0;
+  const issueMatchesState = !requestedIssueNum || !stateIssueNum || requestedIssueNum === stateIssueNum;
+  if (
+    state &&
+    issueMatchesState &&
+    (source === "resume" || (state.phase && StateController.isAdvancedPhase(state.phase)))
+  ) {
     if (sessionId && state.sessionId !== sessionId) {
       state.sessionId = sessionId;
       saveState(state, repoRoot);
@@ -88,19 +105,8 @@ export async function runSessionStart(input: HookInput = {}): Promise<void> {
     return;
   }
 
-  // 4. Extract issue number explicitly in sessionStart.ts
-  // 4A. Native Copilot App <copilot_issue_context> XML block parsing
-  let issueNum: number | null = xmlIssueMatch ? parseInt(xmlIssueMatch[1], 10) : null;
-  if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
-    const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
-    remoteInfo.owner = extOwner;
-    remoteInfo.repo = extRepo;
-  }
-
-  // 4B. User chat prompt patterns, worktree directory name, git branch, or active state
-  if (!issueNum) {
-    issueNum = StateController.resolveIssueFromSession(effectiveCwd, initialPrompt, repoRoot, state);
-  }
+  // 5. Final issue number resolution (falls back to existing state only if same-worktree prompt had no explicit issue)
+  const issueNum = requestedIssueNum || (stateIssueNum > 0 ? stateIssueNum : null);
 
   if (!issueNum) {
     const reason = "No explicit issue number detected in prompt. Please provide an issue number (e.g. 'resolve issue #42').";

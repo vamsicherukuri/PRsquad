@@ -197,14 +197,25 @@ export class StateController {
     },
     sessionId?: string
   ): WorkflowState {
-    const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync(gatedDir)) {
-      mkdirSync(gatedDir, { recursive: true });
-    }
-
     const state = loadState(rootDir);
     if (sessionId) {
       state.sessionId = sessionId;
+    }
+
+    const isDifferentIssue = Boolean(
+      record.issue?.number && state.issue?.number && record.issue.number !== state.issue.number
+    );
+    if (isDifferentIssue) {
+      state.intakeRound = 0;
+      state.scopeRevisionCount = 0;
+      state.implementationAttempt = 1;
+      state.approvedScope = null;
+      state.approvedPlan = undefined;
+      state.humanApproval = false;
+      state.baseRef = null;
+      state.phases = {};
+      state.pauseReason = undefined;
+      state.commentId = null;
     }
 
     state.issueValidation = record.validation;

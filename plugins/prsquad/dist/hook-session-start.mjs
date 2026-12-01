@@ -290,8 +290,7 @@ function ensureGatedChangeDir(rootDir = getRepoRoot()) {
   return dir;
 }
 function loadState(rootDir = getRepoRoot()) {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join2(searchDir, STATE_FILE);
+  const filePath = join2(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   if (existsSync2(filePath)) {
     try {
       const raw = readFileSync2(filePath, "utf-8");
@@ -327,21 +326,6 @@ function saveState(state, rootDir = getRepoRoot()) {
   state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   const filePath = join2(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   writeFileSync(filePath, JSON.stringify(state, null, 2), "utf-8");
-  try {
-    const gitCommonDir = execSync2("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      if (parentRepo.replace(/\\/g, "/") !== rootDir.replace(/\\/g, "/")) {
-        ensureGatedChangeDir(parentRepo);
-        writeFileSync(join2(parentRepo, GATED_CHANGE_DIR, STATE_FILE), JSON.stringify(state, null, 2), "utf-8");
-      }
-    }
-  } catch {
-  }
 }
 function appendAuditLog(entry, rootDir = getRepoRoot()) {
   ensureGatedChangeDir(rootDir);
@@ -1145,13 +1129,24 @@ var StateController = class _StateController {
    * into the Workflow State before context injection.
    */
   static recordIssueValidation(rootDir, record, sessionId) {
-    const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync4(gatedDir)) {
-      mkdirSync2(gatedDir, { recursive: true });
-    }
     const state = loadState(rootDir);
     if (sessionId) {
       state.sessionId = sessionId;
+    }
+    const isDifferentIssue = Boolean(
+      record.issue?.number && state.issue?.number && record.issue.number !== state.issue.number
+    );
+    if (isDifferentIssue) {
+      state.intakeRound = 0;
+      state.scopeRevisionCount = 0;
+      state.implementationAttempt = 1;
+      state.approvedScope = null;
+      state.approvedPlan = void 0;
+      state.humanApproval = false;
+      state.baseRef = null;
+      state.phases = {};
+      state.pauseReason = void 0;
+      state.commentId = null;
     }
     state.issueValidation = record.validation;
     state.intakeEligibility = record.intake;
@@ -1398,10 +1393,21 @@ async function runSessionStart(input = {}) {
       return;
     }
   }
-  const gatedDir = findGatedChangeDir(repoRoot);
-  const hasExistingState = existsSync5(join4(gatedDir, STATE_FILE));
+  const localStateFile = join4(repoRoot, GATED_CHANGE_DIR, STATE_FILE);
+  const hasExistingState = existsSync5(localStateFile);
   const state = hasExistingState ? loadState(repoRoot) : void 0;
-  if (state && (source === "resume" || state.phase && StateController.isAdvancedPhase(state.phase))) {
+  let requestedIssueNum = xmlIssueMatch ? parseInt(xmlIssueMatch[1], 10) : null;
+  if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
+    const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
+    remoteInfo.owner = extOwner;
+    remoteInfo.repo = extRepo;
+  }
+  if (!requestedIssueNum) {
+    requestedIssueNum = StateController.resolveIssueFromSession(effectiveCwd, initialPrompt, repoRoot, void 0);
+  }
+  const stateIssueNum = state?.issue?.number || 0;
+  const issueMatchesState = !requestedIssueNum || !stateIssueNum || requestedIssueNum === stateIssueNum;
+  if (state && issueMatchesState && (source === "resume" || state.phase && StateController.isAdvancedPhase(state.phase))) {
     if (sessionId && state.sessionId !== sessionId) {
       state.sessionId = sessionId;
       saveState(state, repoRoot);
@@ -1425,15 +1431,7 @@ async function runSessionStart(input = {}) {
     process.stdout.write(JSON.stringify(output2) + "\n");
     return;
   }
-  let issueNum = xmlIssueMatch ? parseInt(xmlIssueMatch[1], 10) : null;
-  if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
-    const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
-    remoteInfo.owner = extOwner;
-    remoteInfo.repo = extRepo;
-  }
-  if (!issueNum) {
-    issueNum = StateController.resolveIssueFromSession(effectiveCwd, initialPrompt, repoRoot, state);
-  }
+  const issueNum = requestedIssueNum || (stateIssueNum > 0 ? stateIssueNum : null);
   if (!issueNum) {
     const reason = "No explicit issue number detected in prompt. Please provide an issue number (e.g. 'resolve issue #42').";
     StateController.recordIssueValidation(
