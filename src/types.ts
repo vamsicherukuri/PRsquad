@@ -25,7 +25,7 @@ export interface Plan {
  * agents/prsquad-triage.agent.md).
  */
 export interface PluginTriageResult {
-  status: "FETCH_FAILED" | "EMPTY" | "NOT_READY" | "READY";
+  status: "NOT_READY" | "READY";
   clarificationRound: number;
   issue: {
     owner: string;
@@ -40,7 +40,6 @@ export interface PluginTriageResult {
   declaredScope: string | null;
   missing: string[];
   clarifyingQuestion: string | null;
-  fetchError: string | null;
 }
 
 /** Matches the real plugin's prsquad-architect initial-planning schema. */

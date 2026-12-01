@@ -1025,8 +1025,6 @@ var ALLOWED_TRANSITIONS = [
   { from: "INITIAL", event: "INGEST_OPEN", to: "INTAKE_TRIAGE" },
   { from: "INTAKE_TRIAGE", event: "READY", to: "ARCHITECTING" },
   { from: "INTAKE_TRIAGE", event: "NOT_READY", to: "PAUSED" },
-  { from: "INTAKE_TRIAGE", event: "EMPTY", to: "PAUSED" },
-  { from: "INTAKE_TRIAGE", event: "FETCH_FAILED", to: "PAUSED" },
   { from: "INTAKE_TRIAGE", event: "HANDOFF_INVALID", to: "PAUSED" },
   { from: "ARCHITECTING", event: "PLAN_READY", to: "AWAITING_SCOPE_APPROVAL" },
   { from: "ARCHITECTING", event: "BLOCKED", to: "PAUSED" },
@@ -1357,55 +1355,6 @@ var StateController = class _StateController {
         rootDir
       );
       return state;
-    } else if (triageData.status === "EMPTY") {
-      return _StateController.pauseWorkflow(
-        rootDir,
-        `LACK_OF_CONTENT: Issue body is empty or lacks substantive problem description. Definition of Ready cannot be satisfied. Workflow halted immediately without user clarification rounds.`,
-        state.issue?.number,
-        effectiveSessionId
-      );
-    } else if (triageData.status === "FETCH_FAILED") {
-      const fetchRetries = state.fetchRetries || 0;
-      const maxFetchRetries = 2;
-      if (fetchRetries < maxFetchRetries) {
-        state.fetchRetries = fetchRetries + 1;
-        state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-        saveState(state, rootDir);
-        syncWorkflowDashboard(rootDir, {
-          owner: state.issue?.owner,
-          repo: state.issue?.repo,
-          issueNumber: state.issue?.number,
-          issueTitle: state.issue?.title,
-          activeBranch: state.activeBranch,
-          sessionId: effectiveSessionId,
-          phase: "intake",
-          status: "FETCH_RETRY",
-          summary: `Issue fetch failed (${triageData.fetchError || "network error"}). Retrying ingestion attempt ${state.fetchRetries}/${maxFetchRetries}...`,
-          details: triageData
-        });
-        appendAuditLog(
-          {
-            sessionId: effectiveSessionId,
-            agent: "controller",
-            action: "intake_fetch_retry",
-            decision: "allow",
-            details: {
-              issueNumber: state.issue?.number,
-              attempt: state.fetchRetries,
-              error: triageData.fetchError
-            }
-          },
-          rootDir
-        );
-        return state;
-      } else {
-        return _StateController.pauseWorkflow(
-          rootDir,
-          `FETCH_FAILED_EXHAUSTED: Issue fetch failed after ${fetchRetries} retry attempts: ${triageData.fetchError || "network error"}. Pipeline halted.`,
-          state.issue?.number,
-          effectiveSessionId
-        );
-      }
     } else {
       return _StateController.pauseWorkflow(
         rootDir,

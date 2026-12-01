@@ -84,7 +84,7 @@ export function extractJsonFromOutput(raw: unknown): any | null {
 // ---------------------------------------------------------------------------
 // 1. Triage Handoff Validation
 // ---------------------------------------------------------------------------
-export type TriageStatus = "READY" | "NOT_READY" | "EMPTY" | "FETCH_FAILED";
+export type TriageStatus = "READY" | "NOT_READY";
 
 export interface TriageHandoff {
   status: TriageStatus;
@@ -100,7 +100,6 @@ export interface TriageHandoff {
   declaredScope?: string | null;
   missing?: string[];
   clarifyingQuestion?: string | null;
-  fetchError?: string | null;
 }
 
 const TRIVIAL_AC_PATTERNS = [
@@ -120,7 +119,7 @@ export function validateTriage(output: unknown, rootDir?: string): HandoffValida
   }
 
   const errors: string[] = [];
-  const validStatuses: TriageStatus[] = ["READY", "NOT_READY", "EMPTY", "FETCH_FAILED"];
+  const validStatuses: TriageStatus[] = ["READY", "NOT_READY"];
   const status = String(json.status || "").toUpperCase() as TriageStatus;
 
   if (!validStatuses.includes(status)) {
@@ -154,10 +153,6 @@ export function validateTriage(output: unknown, rootDir?: string): HandoffValida
   } else if (status === "NOT_READY") {
     if (!Array.isArray(json.missing) || json.missing.length === 0) {
       errors.push("NOT_READY triage requires 'missing' array listing unfulfilled Definition-of-Ready items");
-    }
-  } else if (status === "FETCH_FAILED") {
-    if (!json.fetchError) {
-      errors.push("FETCH_FAILED triage requires 'fetchError' explaining the failure");
     }
   }
 
@@ -210,7 +205,6 @@ export function validateTriage(output: unknown, rootDir?: string): HandoffValida
       declaredScope: normalizedScope,
       missing: json.missing || [],
       clarifyingQuestion: json.clarifyingQuestion || null,
-      fetchError: json.fetchError || null,
     },
     rawJson: json,
   };

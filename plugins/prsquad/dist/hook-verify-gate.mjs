@@ -1449,8 +1449,6 @@ var ALLOWED_TRANSITIONS = [
   { from: "INITIAL", event: "INGEST_OPEN", to: "INTAKE_TRIAGE" },
   { from: "INTAKE_TRIAGE", event: "READY", to: "ARCHITECTING" },
   { from: "INTAKE_TRIAGE", event: "NOT_READY", to: "PAUSED" },
-  { from: "INTAKE_TRIAGE", event: "EMPTY", to: "PAUSED" },
-  { from: "INTAKE_TRIAGE", event: "FETCH_FAILED", to: "PAUSED" },
   { from: "INTAKE_TRIAGE", event: "HANDOFF_INVALID", to: "PAUSED" },
   { from: "ARCHITECTING", event: "PLAN_READY", to: "AWAITING_SCOPE_APPROVAL" },
   { from: "ARCHITECTING", event: "BLOCKED", to: "PAUSED" },
@@ -1781,55 +1779,6 @@ var StateController = class _StateController {
         rootDir
       );
       return state;
-    } else if (triageData.status === "EMPTY") {
-      return _StateController.pauseWorkflow(
-        rootDir,
-        `LACK_OF_CONTENT: Issue body is empty or lacks substantive problem description. Definition of Ready cannot be satisfied. Workflow halted immediately without user clarification rounds.`,
-        state.issue?.number,
-        effectiveSessionId
-      );
-    } else if (triageData.status === "FETCH_FAILED") {
-      const fetchRetries = state.fetchRetries || 0;
-      const maxFetchRetries = 2;
-      if (fetchRetries < maxFetchRetries) {
-        state.fetchRetries = fetchRetries + 1;
-        state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-        saveState(state, rootDir);
-        syncWorkflowDashboard(rootDir, {
-          owner: state.issue?.owner,
-          repo: state.issue?.repo,
-          issueNumber: state.issue?.number,
-          issueTitle: state.issue?.title,
-          activeBranch: state.activeBranch,
-          sessionId: effectiveSessionId,
-          phase: "intake",
-          status: "FETCH_RETRY",
-          summary: `Issue fetch failed (${triageData.fetchError || "network error"}). Retrying ingestion attempt ${state.fetchRetries}/${maxFetchRetries}...`,
-          details: triageData
-        });
-        appendAuditLog(
-          {
-            sessionId: effectiveSessionId,
-            agent: "controller",
-            action: "intake_fetch_retry",
-            decision: "allow",
-            details: {
-              issueNumber: state.issue?.number,
-              attempt: state.fetchRetries,
-              error: triageData.fetchError
-            }
-          },
-          rootDir
-        );
-        return state;
-      } else {
-        return _StateController.pauseWorkflow(
-          rootDir,
-          `FETCH_FAILED_EXHAUSTED: Issue fetch failed after ${fetchRetries} retry attempts: ${triageData.fetchError || "network error"}. Pipeline halted.`,
-          state.issue?.number,
-          effectiveSessionId
-        );
-      }
     } else {
       return _StateController.pauseWorkflow(
         rootDir,
@@ -2545,7 +2494,7 @@ function validateTriage(output, rootDir) {
     return failValidation(["Triage output contains no valid JSON object"]);
   }
   const errors = [];
-  const validStatuses = ["READY", "NOT_READY", "EMPTY", "FETCH_FAILED"];
+  const validStatuses = ["READY", "NOT_READY"];
   const status = String(json.status || "").toUpperCase();
   if (!validStatuses.includes(status)) {
     errors.push(`Invalid triage status '${json.status}'. Expected one of: ${validStatuses.join(", ")}`);
@@ -2572,10 +2521,6 @@ function validateTriage(output, rootDir) {
   } else if (status === "NOT_READY") {
     if (!Array.isArray(json.missing) || json.missing.length === 0) {
       errors.push("NOT_READY triage requires 'missing' array listing unfulfilled Definition-of-Ready items");
-    }
-  } else if (status === "FETCH_FAILED") {
-    if (!json.fetchError) {
-      errors.push("FETCH_FAILED triage requires 'fetchError' explaining the failure");
     }
   }
   let normalizedScope = null;
@@ -2616,8 +2561,7 @@ function validateTriage(output, rootDir) {
       acceptanceCriteria: json.acceptanceCriteria || [],
       declaredScope: normalizedScope,
       missing: json.missing || [],
-      clarifyingQuestion: json.clarifyingQuestion || null,
-      fetchError: json.fetchError || null
+      clarifyingQuestion: json.clarifyingQuestion || null
     },
     rawJson: json
   };
@@ -3356,7 +3300,16 @@ var IntakePolicy = {
         }
         ctx.fetchedIssue = issueData;
       } catch (err) {
-        ctx.intakeFetchError = err?.message || String(err);
+        const errMsg = err?.message || String(err);
+        if (refreshFromRemote) {
+          return {
+            allowed: false,
+            decision: "deny",
+            denialCode: 0,
+            reason: `INTAKE_FETCH_FAILED: Could not refresh issue #${issueNum} from GitHub for clarification round ${round}: ${errMsg}. Pipeline halted fail-closed.`
+          };
+        }
+        ctx.intakeFetchError = errMsg;
       }
     }
     return { allowed: true };
@@ -3427,7 +3380,7 @@ ${payload}`
     }
     if (ctx.intakeFetchError) {
       return {
-        additionalContext: `ISSUE_INGESTION_NOTICE: Could not pre-fetch issue #${ctx.resolvedIssue} via gh CLI: ${ctx.intakeFetchError}. Specialist should return FETCH_FAILED.`
+        additionalContext: `ISSUE_INGESTION_NOTICE: Could not pre-fetch issue #${ctx.resolvedIssue} via gh CLI: ${ctx.intakeFetchError}.`
       };
     }
     return {};
@@ -3462,16 +3415,13 @@ ${payload}`
     updatedState.lastTransitionId = transitionId;
     saveState(updatedState, ctx.repoRoot);
     ctx.state = updatedState;
-    const dash = loadDashboardState(ctx.repoRoot);
     let instructionText = "";
     if (!valResult.valid) {
       instructionText = `[INSTRUCTION FOR CONTROLLER]: Triage handoff failed validation (${(valResult.errors || []).join("; ")}). Issue one schema-correction prompt to Intake specialist or pause pipeline.`;
-    } else if (valResult.verdict === "EMPTY") {
-      instructionText = "[INSTRUCTION FOR CONTROLLER]: HARD FAIL - Issue lacks substantive content/description. Do not prompt user for clarification. Pipeline halted.";
-    } else if (valResult.verdict === "FETCH_FAILED") {
-      instructionText = dash?.phases?.intake?.status === "FETCH_RETRY" ? `[INSTRUCTION FOR CONTROLLER]: Issue fetch failed (${valResult.details?.fetchError || "network error"}). Retrying issue fetch.` : "[INSTRUCTION FOR CONTROLLER]: Issue fetch failed after retries. Pipeline halted.";
     } else if (valResult.verdict === "NOT_READY") {
-      instructionText = "[INSTRUCTION FOR CONTROLLER]: Issue is NOT_READY. Ask the maintainer the single clarifying question to satisfy Definition of Ready (round 1/2).";
+      const roundNum = ctx.state.intakeRound || 1;
+      const maxRounds = ctx.state.maxIntakeRounds || 2;
+      instructionText = ctx.state.phase === "PAUSED" ? `[INSTRUCTION FOR CONTROLLER]: Issue remains NOT_READY after ${roundNum}/${maxRounds} clarification rounds. Escalate to maintainer and halt.` : `[INSTRUCTION FOR CONTROLLER]: Issue is NOT_READY. Ask the maintainer the single clarifying question to satisfy Definition of Ready (round ${roundNum}/${maxRounds}).`;
     } else {
       instructionText = "[INSTRUCTION FOR CONTROLLER]: Intake triage complete. Include this live \u26A1 AI Credit Meter status in your handoff message before delegating to Architect.";
     }

@@ -72,11 +72,6 @@ async function runIntakeTriage(
       return "ESCALATE_TO_PM";
     }
 
-    if (result.status === "FETCH_FAILED") {
-      console.log("\nIntake Triage reported FETCH_FAILED - escalating.");
-      return "ESCALATE_TO_PM";
-    }
-
     console.log(`Clarifying question that would be posted: ${result.clarifyingQuestion}`);
   }
 

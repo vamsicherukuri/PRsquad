@@ -474,7 +474,16 @@ export const IntakePolicy: StagePolicy = {
 
         ctx.fetchedIssue = issueData;
       } catch (err: any) {
-        ctx.intakeFetchError = err?.message || String(err);
+        const errMsg = err?.message || String(err);
+        if (refreshFromRemote) {
+          return {
+            allowed: false,
+            decision: "deny",
+            denialCode: 0,
+            reason: `INTAKE_FETCH_FAILED: Could not refresh issue #${issueNum} from GitHub for clarification round ${round}: ${errMsg}. Pipeline halted fail-closed.`,
+          };
+        }
+        ctx.intakeFetchError = errMsg;
       }
     }
 
@@ -550,7 +559,7 @@ export const IntakePolicy: StagePolicy = {
 
     if (ctx.intakeFetchError) {
       return {
-        additionalContext: `ISSUE_INGESTION_NOTICE: Could not pre-fetch issue #${ctx.resolvedIssue} via gh CLI: ${ctx.intakeFetchError}. Specialist should return FETCH_FAILED.`,
+        additionalContext: `ISSUE_INGESTION_NOTICE: Could not pre-fetch issue #${ctx.resolvedIssue} via gh CLI: ${ctx.intakeFetchError}.`,
       };
     }
 
@@ -590,18 +599,15 @@ export const IntakePolicy: StagePolicy = {
     saveState(updatedState, ctx.repoRoot);
     ctx.state = updatedState;
 
-    const dash = loadDashboardState(ctx.repoRoot);
     let instructionText = "";
     if (!valResult.valid) {
       instructionText = `[INSTRUCTION FOR CONTROLLER]: Triage handoff failed validation (${(valResult.errors || []).join("; ")}). Issue one schema-correction prompt to Intake specialist or pause pipeline.`;
-    } else if (valResult.verdict === "EMPTY") {
-      instructionText = "[INSTRUCTION FOR CONTROLLER]: HARD FAIL - Issue lacks substantive content/description. Do not prompt user for clarification. Pipeline halted.";
-    } else if (valResult.verdict === "FETCH_FAILED") {
-      instructionText = dash?.phases?.intake?.status === "FETCH_RETRY"
-        ? `[INSTRUCTION FOR CONTROLLER]: Issue fetch failed (${valResult.details?.fetchError || "network error"}). Retrying issue fetch.`
-        : "[INSTRUCTION FOR CONTROLLER]: Issue fetch failed after retries. Pipeline halted.";
     } else if (valResult.verdict === "NOT_READY") {
-      instructionText = "[INSTRUCTION FOR CONTROLLER]: Issue is NOT_READY. Ask the maintainer the single clarifying question to satisfy Definition of Ready (round 1/2).";
+      const roundNum = ctx.state.intakeRound || 1;
+      const maxRounds = ctx.state.maxIntakeRounds || 2;
+      instructionText = ctx.state.phase === "PAUSED"
+        ? `[INSTRUCTION FOR CONTROLLER]: Issue remains NOT_READY after ${roundNum}/${maxRounds} clarification rounds. Escalate to maintainer and halt.`
+        : `[INSTRUCTION FOR CONTROLLER]: Issue is NOT_READY. Ask the maintainer the single clarifying question to satisfy Definition of Ready (round ${roundNum}/${maxRounds}).`;
     } else {
       instructionText = "[INSTRUCTION FOR CONTROLLER]: Intake triage complete. Include this live ⚡ AI Credit Meter status in your handoff message before delegating to Architect.";
     }
