@@ -1104,7 +1104,7 @@ async function runEdgeCases() {
       cwd: REPO_ROOT,
       input: JSON.stringify({
         tool: "agent",
-        toolArgs: { name: "prsquad-triage", prompt: "Triage issue #77" },
+        toolArgs: { name: "prsquad-triage", prompt: "Triage issue #77 using PRE_FETCHED_ISSUE_PAYLOAD from hook" },
         cwd: REPO_ROOT,
       }),
       encoding: "utf-8",
@@ -1114,9 +1114,37 @@ async function runEdgeCases() {
     assert(parsedIntakeOut.decision === "allow", "Unified hook allows OPEN issue triage");
     assert(
       typeof parsedIntakeOut.modifiedArgs?.prompt === "string" &&
-      parsedIntakeOut.modifiedArgs.prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD") &&
+      parsedIntakeOut.modifiedArgs.prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD:\n{") &&
       parsedIntakeOut.modifiedArgs.prompt.includes("Sample open issue"),
-      "Unified hook injects PRE_FETCHED_ISSUE_PAYLOAD directly into modifiedArgs.prompt for prsquad-triage"
+      "Unified hook injects PRE_FETCHED_ISSUE_PAYLOAD even when prompt mentions the phrase PRE_FETCHED_ISSUE_PAYLOAD"
+    );
+
+    // 5. Architect PreToolUse injects Authority Issue Specification directly into modifiedArgs.prompt
+    const archState = loadState(REPO_ROOT);
+    const savedArchState = JSON.parse(JSON.stringify(archState));
+    archState.phase = "ARCHITECTING";
+    archState.issueValidation = "PASS";
+    archState.intakeEligibility = "READY";
+    archState.phases = { ...(archState.phases || {}), intake: { status: "READY" } };
+    saveState(archState, REPO_ROOT);
+    const archOut = execSync("node plugins/prsquad/dist/hook-verify-gate.mjs", {
+      cwd: REPO_ROOT,
+      input: JSON.stringify({
+        tool: "agent",
+        toolArgs: { name: "prsquad-architect", prompt: "Plan issue #77" },
+        cwd: REPO_ROOT,
+      }),
+      encoding: "utf-8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    saveState(savedArchState, REPO_ROOT);
+    const parsedArchOut = JSON.parse(archOut);
+    assert(parsedArchOut.decision === "allow", "Unified hook allows Architect when Intake is READY");
+    assert(
+      typeof parsedArchOut.modifiedArgs?.prompt === "string" &&
+      parsedArchOut.modifiedArgs.prompt.includes("Authority Issue Specification") &&
+      parsedArchOut.modifiedArgs.prompt.includes("Repro steps and expected behavior"),
+      "Architect PreToolUse injects authoritative issue specification directly into modifiedArgs.prompt"
     );
   }
 

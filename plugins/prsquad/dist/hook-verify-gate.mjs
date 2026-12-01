@@ -3364,7 +3364,8 @@ var IntakePolicy = {
       }
       const payload = formatIntakePayload(issueData, round);
       const prompt = ctx.prompt || "";
-      const enrichedPrompt = prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD") ? prompt : `${prompt}
+      const hasInjectedPayload = /PRE_FETCHED_ISSUE_PAYLOAD:\s*\{/.test(prompt);
+      const enrichedPrompt = hasInjectedPayload ? prompt : `${prompt}
 
 PRE_FETCHED_ISSUE_PAYLOAD:
 ${payload}`;
@@ -3467,9 +3468,10 @@ var ArchitectPolicy = {
   buildInputContext(ctx) {
     const declaredScope = ctx.state.approvedScope || ctx.state.issue?.declaredScope || "";
     const astMap = generateAstPreFetchMap(declaredScope, ctx.repoRoot);
+    const remoteInfo = getRepoOwnerAndName(ctx.repoRoot);
     const dashArch = syncWorkflowDashboard(ctx.repoRoot, {
-      owner: ctx.state.issue?.owner || "vamsicherukuri",
-      repo: ctx.state.issue?.repo || "prsquad",
+      owner: ctx.state.issue?.owner || remoteInfo.owner,
+      repo: ctx.state.issue?.repo || remoteInfo.repo,
       issueNumber: ctx.resolvedIssue,
       issueTitle: ctx.state.issue?.title || (ctx.state.issue?.number ? `Issue #${ctx.state.issue.number}` : "Active Pipeline Task"),
       sessionId: ctx.sessionId,
@@ -3479,6 +3481,37 @@ var ArchitectPolicy = {
     });
     const chatMeter = formatChatCreditMeter(dashArch);
     const repoIntel = formatRepoIntelligenceForPrompt(ctx.repoRoot, ctx.targetAgent, declaredScope);
+    let issueSpecSection = "";
+    const cacheFile = join8(ctx.repoRoot, ".gated-change", "issue-cache.json");
+    if (existsSync9(cacheFile)) {
+      try {
+        const cached = JSON.parse(readFileSync7(cacheFile, "utf-8"));
+        if (cached && (cached.title || cached.body)) {
+          const commentsBlock = Array.isArray(cached.comments) && cached.comments.length > 0 ? `
+
+#### Issue Comments
+${cached.comments.map((c) => `- **${c.author || "user"}**: ${c.body || ""}`).join("\n")}` : "";
+          issueSpecSection = `### \u{1F4CB} Authority Issue Specification (Injected by Hook)
+> **Issue:** #${cached.number ?? ctx.resolvedIssue} \u2014 ${cached.title || ""}
+
+${cached.body || ""}${commentsBlock}`;
+        }
+      } catch {
+      }
+    }
+    if (!issueSpecSection && (ctx.state.issue?.title || ctx.state.issue?.body)) {
+      issueSpecSection = `### \u{1F4CB} Authority Issue Specification (Injected by Hook)
+> **Issue:** #${ctx.state.issue.number ?? ctx.resolvedIssue} \u2014 ${ctx.state.issue.title || ""}
+
+${ctx.state.issue.body || ""}`;
+    }
+    const promptParts = [
+      issueSpecSection,
+      astMap,
+      repoIntel,
+      ctx.prompt
+    ].filter(Boolean);
+    const modifiedPrompt = promptParts.join("\n\n");
     let addCtx = "";
     if (astMap) addCtx += `${astMap}
 
@@ -3492,9 +3525,7 @@ var ArchitectPolicy = {
 ${formatControlPlaneTelemetry(chatMeter, "Intake complete. Surface this live \u{1F4CA} AI Credit Meter status in your handoff message to the user before generating the architectural plan.")}`;
     }
     return {
-      modifiedPrompt: astMap ? `${astMap}
-
-${ctx.prompt}` : ctx.prompt,
+      modifiedPrompt,
       additionalContext: addCtx || void 0
     };
   },

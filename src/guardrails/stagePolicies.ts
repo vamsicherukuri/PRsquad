@@ -543,7 +543,8 @@ export const IntakePolicy: StagePolicy = {
 
       const payload = formatIntakePayload(issueData, round);
       const prompt = ctx.prompt || "";
-      const enrichedPrompt = prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD")
+      const hasInjectedPayload = /PRE_FETCHED_ISSUE_PAYLOAD:\s*\{/.test(prompt);
+      const enrichedPrompt = hasInjectedPayload
         ? prompt
         : `${prompt}\n\nPRE_FETCHED_ISSUE_PAYLOAD:\n${payload}`;
 
@@ -669,10 +670,11 @@ export const ArchitectPolicy: StagePolicy = {
   buildInputContext(ctx: StageContext): InputContextResult {
     const declaredScope = ctx.state.approvedScope || ctx.state.issue?.declaredScope || "";
     const astMap = generateAstPreFetchMap(declaredScope, ctx.repoRoot);
+    const remoteInfo = getRepoOwnerAndName(ctx.repoRoot);
 
     const dashArch = syncWorkflowDashboard(ctx.repoRoot, {
-      owner: ctx.state.issue?.owner || "vamsicherukuri",
-      repo: ctx.state.issue?.repo || "prsquad",
+      owner: ctx.state.issue?.owner || remoteInfo.owner,
+      repo: ctx.state.issue?.repo || remoteInfo.repo,
       issueNumber: ctx.resolvedIssue,
       issueTitle: ctx.state.issue?.title || (ctx.state.issue?.number ? `Issue #${ctx.state.issue.number}` : "Active Pipeline Task"),
       sessionId: ctx.sessionId,
@@ -684,6 +686,38 @@ export const ArchitectPolicy: StagePolicy = {
     const chatMeter = formatChatCreditMeter(dashArch);
     const repoIntel = formatRepoIntelligenceForPrompt(ctx.repoRoot, ctx.targetAgent, declaredScope);
 
+    // Deterministically inject the authoritative issue specification from issue-cache.json / state.issue
+    let issueSpecSection = "";
+    const cacheFile = join(ctx.repoRoot, ".gated-change", "issue-cache.json");
+    if (existsSync(cacheFile)) {
+      try {
+        const cached = JSON.parse(readFileSync(cacheFile, "utf-8"));
+        if (cached && (cached.title || cached.body)) {
+          const commentsBlock = Array.isArray(cached.comments) && cached.comments.length > 0
+            ? `\n\n#### Issue Comments\n${cached.comments.map((c: any) => `- **${c.author || "user"}**: ${c.body || ""}`).join("\n")}`
+            : "";
+          issueSpecSection =
+            `### 📋 Authority Issue Specification (Injected by Hook)\n` +
+            `> **Issue:** #${cached.number ?? ctx.resolvedIssue} — ${cached.title || ""}\n\n` +
+            `${cached.body || ""}${commentsBlock}`;
+        }
+      } catch {}
+    }
+    if (!issueSpecSection && (ctx.state.issue?.title || ctx.state.issue?.body)) {
+      issueSpecSection =
+        `### 📋 Authority Issue Specification (Injected by Hook)\n` +
+        `> **Issue:** #${ctx.state.issue.number ?? ctx.resolvedIssue} — ${ctx.state.issue.title || ""}\n\n` +
+        `${ctx.state.issue.body || ""}`;
+    }
+
+    const promptParts = [
+      issueSpecSection,
+      astMap,
+      repoIntel,
+      ctx.prompt,
+    ].filter(Boolean);
+    const modifiedPrompt = promptParts.join("\n\n");
+
     let addCtx = "";
     if (astMap) addCtx += `${astMap}\n\n`;
     if (repoIntel) addCtx += `${repoIntel}\n\n`;
@@ -692,7 +726,7 @@ export const ArchitectPolicy: StagePolicy = {
     }
 
     return {
-      modifiedPrompt: astMap ? `${astMap}\n\n${ctx.prompt}` : ctx.prompt,
+      modifiedPrompt,
       additionalContext: addCtx || undefined,
     };
   },
