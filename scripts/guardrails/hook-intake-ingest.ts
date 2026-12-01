@@ -160,7 +160,8 @@ async function main() {
         },
       }, repoRoot);
 
-      const enrichedPrompt = prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD")
+      const hasInjectedPayload = /PRE_FETCHED_ISSUE_PAYLOAD:\s*\{/.test(prompt);
+      const enrichedPrompt = hasInjectedPayload
         ? prompt
         : `${prompt}\n\nPRE_FETCHED_ISSUE_PAYLOAD:\n${payload}`;
 

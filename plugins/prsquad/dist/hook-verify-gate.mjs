@@ -2945,8 +2945,9 @@ ${repoIntel}` : "");
           if (parsed.status) {
             return `\`\`\`json
 ${JSON.stringify({
+              ...parsed,
               status: parsed.status,
-              changedFiles: parsed.changedFiles || [],
+              changedFiles: parsed.changedFiles || parsed.filesChanged || [],
               tests: parsed.tests || { status: "PASS" },
               commitSha: parsed.commitSha || parsed.headRef || "HEAD",
               diffReference: parsed.diffReference || { headRef: parsed.headRef || "HEAD" },
@@ -2966,6 +2967,7 @@ ${JSON.stringify({
           if (parsed.verdict) {
             return `\`\`\`json
 ${JSON.stringify({
+              ...parsed,
               verdict: parsed.verdict,
               scopeCompliance: parsed.scopeCompliance || "PASS",
               acceptanceCriteriaResults: parsed.acceptanceCriteriaResults || parsed.criteriaResults || parsed.criteria || [],
@@ -2982,13 +2984,16 @@ ${JSON.stringify({
       if (jsonMatch) {
         try {
           const parsed = JSON.parse(jsonMatch[1]);
-          if (parsed.verdict) {
+          if (parsed.verdict || parsed.assessment) {
+            const verdict = parsed.assessment || parsed.verdict;
             return `\`\`\`json
 ${JSON.stringify({
-              verdict: parsed.verdict,
-              findings: parsed.findings || [],
-              scopeAudit: parsed.scopeAudit || "PASS",
-              notes: parsed.notes || ""
+              ...parsed,
+              assessment: verdict,
+              verdict,
+              findings: parsed.findings || parsed.riskFlags || [],
+              scopeAudit: parsed.scopeAudit || parsed.scopeCompliance || "PASS",
+              notes: parsed.notes || parsed.mergeGateSummary || ""
             }, null, 2)}
 \`\`\``;
           }
@@ -3002,6 +3007,7 @@ ${JSON.stringify({
           if (parsed.status) {
             return `\`\`\`json
 ${JSON.stringify({
+              ...parsed,
               status: parsed.status,
               rootCause: parsed.rootCause || "",
               changes: parsed.changes || [],
@@ -3362,11 +3368,11 @@ ${issueBody}`);
     saveState(state, repoRoot);
   }
   if (isAgentMatch(targetAgent, "gated-change-architect")) {
-    const declaredScope = state.approvedScope || state.issue?.declaredScope || "src/guardrails/scopeEnforcer.ts, scripts/test-guardrails.ts";
+    const declaredScope = state.approvedScope || state.issue?.declaredScope || "";
     const astMap = generateAstPreFetchMap(declaredScope, repoRoot);
     const dashArch = syncWorkflowDashboard(repoRoot, {
-      owner: state.issue?.owner || "vamsicherukuri",
-      repo: state.issue?.repo || "prsquad",
+      owner: state.issue?.owner || "",
+      repo: state.issue?.repo || "",
       issueNumber: resolvedIssue,
       issueTitle: state.issue?.title || (state.issue?.number ? `Issue #${state.issue.number}` : "Active Pipeline Task"),
       sessionId: input.sessionId || state.sessionId,
@@ -3374,15 +3380,37 @@ ${issueBody}`);
       status: "IN_PROGRESS",
       summary: "Architect synthesizing issue requirements into bounded technical plan"
     });
-    const chatMeter = formatChatCreditMeter(dashArch);
-    const enrichedPrompt = astMap ? `${astMap}
+    let issueSpecSection = "";
+    const cacheFile = join7(repoRoot, ".gated-change", "issue-cache.json");
+    if (existsSync7(cacheFile)) {
+      try {
+        const cached = JSON.parse(readFileSync7(cacheFile, "utf-8"));
+        if (cached && (cached.title || cached.body)) {
+          const commentsBlock = Array.isArray(cached.comments) && cached.comments.length > 0 ? `
 
-${prompt}` : prompt;
+#### Issue Comments
+${cached.comments.map((c) => `- **${c.author || "user"}**: ${c.body || ""}`).join("\n")}` : "";
+          issueSpecSection = `### \u{1F4CB} Authority Issue Specification (Injected by Hook)
+> **Issue:** #${cached.number ?? resolvedIssue} \u2014 ${cached.title || ""}
+
+${cached.body || ""}${commentsBlock}`;
+        }
+      } catch {
+      }
+    }
+    if (!issueSpecSection && (state.issue?.title || state.issue?.body)) {
+      issueSpecSection = `### \u{1F4CB} Authority Issue Specification (Injected by Hook)
+> **Issue:** #${state.issue.number ?? resolvedIssue} \u2014 ${state.issue.title || ""}
+
+${state.issue.body || ""}`;
+    }
+    const chatMeter = formatChatCreditMeter(dashArch);
+    const repoIntel = formatRepoIntelligenceForPrompt(repoRoot, targetAgent, declaredScope);
+    const enrichedPrompt = [issueSpecSection, astMap, repoIntel, prompt].filter(Boolean).join("\n\n");
     const modifiedArgs = {
       ...toolArgs,
       prompt: enrichedPrompt
     };
-    const repoIntel = formatRepoIntelligenceForPrompt(repoRoot, targetAgent, declaredScope);
     let addCtx = "";
     if (astMap) addCtx += `${astMap}
 

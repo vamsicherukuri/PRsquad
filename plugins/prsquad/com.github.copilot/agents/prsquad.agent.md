@@ -37,12 +37,13 @@ If a result is malformed, invoke the same specialist once more only to correct i
 
 ## Triage routing
 
-When the user identifies a GitHub issue, invoke `prsquad-triage` with the repository owner, repository name, issue number, and clarification round (`0` for the initial check). Triage owns fetching and evaluating the issue. The controller must not fetch, reconstruct, summarize, or validate issue content itself.
+When the user identifies a GitHub issue, invoke `prsquad-triage` with the repository owner, repository name, issue number, and clarification round (`0` for the initial check). Triage evaluates the deterministically pre-fetched issue payload. The controller must not fetch, reconstruct, summarize, or validate issue content itself.
+Triage's documented schema fields are `status`, `clarificationRound`, `issue` (`owner`, `repo`, `number`, `title`), `problem`, `acceptanceCriteria`, `declaredScope`, `missing`, `clarifyingQuestion`, and `fetchError`. Do NOT require Triage to echo the full raw issue body or a separate `fetchedIssuePayload` field — the guardrail hook automatically injects the authoritative issue specification into `prsquad-architect`.
 Route Triage's structured status:
 - `FETCH_FAILED`: if a deterministic `PRE_FETCHED_ISSUE_PAYLOAD` was provided by the ingestion hook in additional context, invoke `prsquad-triage` with that exact verified payload; otherwise report the fetch failure and stop. Never substitute remembered, plausible, or fabricated issue content.
 - `EMPTY`: ask the user to add reproduction or expected-vs-actual behavior, acceptance criteria, and a repository scope to the issue, then confirm.
 - `NOT_READY`: show Triage's one clarifying question and ask the user to update the issue, then confirm.
-- `READY`: proceed immediately and autonomously to `prsquad-architect` with the complete Triage result, including its fetched issue payload. Do not create conversational pauses or ask for confirmation before Architect; surface any contextual notes alongside the plan at the Scope Approval Gate.
+- `READY`: proceed immediately and autonomously to `prsquad-architect` with the complete Triage JSON result. Do not create conversational pauses or ask for confirmation before Architect; surface any contextual notes alongside the plan at the Scope Approval Gate.
 
 Treat any clear confirmation from the human (for example "done", "updated", "fixed", "completed", or equivalent) as ready to re-check. Do not accept clarification content supplied only in chat as a substitute — the GitHub issue itself must be updated; chat text alone never advances the round. Once confirmed, invoke Triage again with the same issue reference and increment the clarification round. Rounds `1` and `2` are two real human clarification opportunities; each is a new Triage invocation, not a resumed subagent. If round `2` still returns `EMPTY` or `NOT_READY`, stop and escalate. Never show raw issue JSON or tool output to the user.
 
@@ -64,8 +65,8 @@ If delegation is denied by a deterministic hook policy (e.g. `DETERMINISTIC_POLI
 
 2. **Architect Plan**
    - Only after Triage returns READY, delegate to `prsquad-architect`.
-   - Pass the complete structured Triage output forward, including its fetched issue payload; do not re-fetch, summarize, or ask Architect to re-derive requirements.
-   - For initial planning, require Architect status `PLAN_READY` and a technical + impact specification, not code.
+   - Pass the complete structured Triage JSON output forward; the guardrail hook automatically injects the authoritative issue specification and AST symbol map into Architect's prompt. Do not re-fetch, summarize, or ask Architect to re-derive requirements.
+   - For initial planning, require Architect status `PLAN_READY` with its documented schema fields (`status`, `rootCause`, `changes`, `proposedScope`, `blastRadius`, `validationPlan`, `plainLanguageSummary`, `blockedReason`) and no code patches. Do not demand extra fields outside Architect's documented schema (such as `assumptions` or `residualRisks`, which belong to Developer/Reviewer).
    - `BLOCKED`: Architect could not produce a confident plan. Report its `blockedReason` to the human plainly and stop — do not proceed to the Scope Approval Gate.
    - Done when: Architect has returned `PLAN_READY` (presented at the Scope Approval Gate) or `BLOCKED` (reported to the human and stopped).
 

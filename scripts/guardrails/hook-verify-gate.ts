@@ -766,8 +766,9 @@ async function main() {
           const parsed = JSON.parse(jsonMatch[1]);
           if (parsed.status) {
             return `\`\`\`json\n${JSON.stringify({
+              ...parsed,
               status: parsed.status,
-              changedFiles: parsed.changedFiles || [],
+              changedFiles: parsed.changedFiles || parsed.filesChanged || [],
               tests: parsed.tests || { status: "PASS" },
               commitSha: parsed.commitSha || parsed.headRef || "HEAD",
               diffReference: parsed.diffReference || { headRef: parsed.headRef || "HEAD" },
@@ -784,6 +785,7 @@ async function main() {
           const parsed = JSON.parse(jsonMatch[1]);
           if (parsed.verdict) {
             return `\`\`\`json\n${JSON.stringify({
+              ...parsed,
               verdict: parsed.verdict,
               scopeCompliance: parsed.scopeCompliance || "PASS",
               acceptanceCriteriaResults: parsed.acceptanceCriteriaResults || parsed.criteriaResults || parsed.criteria || [],
@@ -798,12 +800,15 @@ async function main() {
       if (jsonMatch) {
         try {
           const parsed = JSON.parse(jsonMatch[1]);
-          if (parsed.verdict) {
+          if (parsed.verdict || parsed.assessment) {
+            const verdict = parsed.assessment || parsed.verdict;
             return `\`\`\`json\n${JSON.stringify({
-              verdict: parsed.verdict,
-              findings: parsed.findings || [],
-              scopeAudit: parsed.scopeAudit || "PASS",
-              notes: parsed.notes || "",
+              ...parsed,
+              assessment: verdict,
+              verdict,
+              findings: parsed.findings || parsed.riskFlags || [],
+              scopeAudit: parsed.scopeAudit || parsed.scopeCompliance || "PASS",
+              notes: parsed.notes || parsed.mergeGateSummary || "",
             }, null, 2)}\n\`\`\``;
           }
         } catch {}
@@ -814,6 +819,7 @@ async function main() {
           const parsed = JSON.parse(jsonMatch[1]);
           if (parsed.status) {
             return `\`\`\`json\n${JSON.stringify({
+              ...parsed,
               status: parsed.status,
               rootCause: parsed.rootCause || "",
               changes: parsed.changes || [],
@@ -1296,12 +1302,12 @@ async function main() {
 
   if (isAgentMatch(targetAgent, "gated-change-architect")) {
     // Idea 1: Deterministic AST Pre-Fetch Map
-    const declaredScope = state.approvedScope || state.issue?.declaredScope || "src/guardrails/scopeEnforcer.ts, scripts/test-guardrails.ts";
+    const declaredScope = state.approvedScope || state.issue?.declaredScope || "";
     const astMap = generateAstPreFetchMap(declaredScope, repoRoot);
 
     const dashArch = syncWorkflowDashboard(repoRoot, {
-      owner: state.issue?.owner || "vamsicherukuri",
-      repo: state.issue?.repo || "prsquad",
+      owner: state.issue?.owner || "",
+      repo: state.issue?.repo || "",
       issueNumber: resolvedIssue,
       issueTitle: state.issue?.title || (state.issue?.number ? `Issue #${state.issue.number}` : "Active Pipeline Task"),
       sessionId: input.sessionId || state.sessionId,
@@ -1310,14 +1316,38 @@ async function main() {
       summary: "Architect synthesizing issue requirements into bounded technical plan",
     });
 
+    // Inject authoritative issue specification directly from .gated-change/issue-cache.json or state.issue
+    let issueSpecSection = "";
+    const cacheFile = join(repoRoot, ".gated-change", "issue-cache.json");
+    if (existsSync(cacheFile)) {
+      try {
+        const cached = JSON.parse(readFileSync(cacheFile, "utf-8"));
+        if (cached && (cached.title || cached.body)) {
+          const commentsBlock = Array.isArray(cached.comments) && cached.comments.length > 0
+            ? `\n\n#### Issue Comments\n${cached.comments.map((c: any) => `- **${c.author || "user"}**: ${c.body || ""}`).join("\n")}`
+            : "";
+          issueSpecSection =
+            `### 📋 Authority Issue Specification (Injected by Hook)\n` +
+            `> **Issue:** #${cached.number ?? resolvedIssue} — ${cached.title || ""}\n\n` +
+            `${cached.body || ""}${commentsBlock}`;
+        }
+      } catch {}
+    }
+    if (!issueSpecSection && (state.issue?.title || state.issue?.body)) {
+      issueSpecSection =
+        `### 📋 Authority Issue Specification (Injected by Hook)\n` +
+        `> **Issue:** #${state.issue.number ?? resolvedIssue} — ${state.issue.title || ""}\n\n` +
+        `${state.issue.body || ""}`;
+    }
+
     const chatMeter = formatChatCreditMeter(dashArch);
-    const enrichedPrompt = astMap ? `${astMap}\n\n${prompt}` : prompt;
+    const repoIntel = formatRepoIntelligenceForPrompt(repoRoot, targetAgent, declaredScope);
+    const enrichedPrompt = [issueSpecSection, astMap, repoIntel, prompt].filter(Boolean).join("\n\n");
     const modifiedArgs = {
       ...toolArgs,
       prompt: enrichedPrompt,
     };
 
-    const repoIntel = formatRepoIntelligenceForPrompt(repoRoot, targetAgent, declaredScope);
     let addCtx = "";
     if (astMap) addCtx += `${astMap}\n\n`;
     if (repoIntel) addCtx += `${repoIntel}\n\n`;
