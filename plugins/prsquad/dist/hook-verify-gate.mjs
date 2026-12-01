@@ -1076,12 +1076,14 @@ function extractDeveloperDetails(promptOrText, repoRoot) {
     status: "IMPLEMENTED"
   };
   if (!promptOrText) return details;
-  const handoffIdx = promptOrText.indexOf("DEVELOPER HANDOFF");
-  if (handoffIdx !== -1) {
-    const jsonStart = promptOrText.indexOf("{", handoffIdx);
-    if (jsonStart !== -1) {
-      const jsonEnd = promptOrText.indexOf("\n}\n", jsonStart);
-      const candidateStr = jsonEnd !== -1 ? promptOrText.slice(jsonStart, jsonEnd + 2) : promptOrText.slice(jsonStart, promptOrText.lastIndexOf("}") + 1);
+  const rawText = typeof promptOrText === "string" ? promptOrText : promptOrText.textResultForLlm || promptOrText.content || JSON.stringify(promptOrText);
+  const handoffIdx = rawText.indexOf("DEVELOPER HANDOFF");
+  const jsonStart = handoffIdx !== -1 ? rawText.indexOf("{", handoffIdx) : rawText.indexOf("{");
+  if (jsonStart !== -1) {
+    const jsonEnd = handoffIdx !== -1 ? rawText.indexOf("\n}\n", jsonStart) : -1;
+    const lastBrace = rawText.lastIndexOf("}");
+    const candidateStr = jsonEnd !== -1 ? rawText.slice(jsonStart, jsonEnd + 2) : lastBrace > jsonStart ? rawText.slice(jsonStart, lastBrace + 1) : "";
+    if (candidateStr) {
       try {
         const parsed = JSON.parse(candidateStr);
         if (parsed.status) details.status = parsed.status;
@@ -1090,18 +1092,23 @@ function extractDeveloperDetails(promptOrText, repoRoot) {
         if (parsed.validationRun) details.validationRun = parsed.validationRun;
         if (parsed.assumptions) details.assumptions = parsed.assumptions;
         if (parsed.residualRisk) details.residualRisk = parsed.residualRisk;
-        if (parsed.diffReference?.headRef) details.commitSha = parsed.diffReference.headRef;
-        if (parsed.diffReference?.baseRef) details.baseRef = parsed.diffReference.baseRef;
+        if (parsed.blocker) details.blocker = parsed.blocker;
+        if (parsed.diffReference?.headRef || parsed.headRef) {
+          details.commitSha = parsed.diffReference?.headRef || parsed.headRef;
+        }
+        if (parsed.diffReference?.baseRef || parsed.baseRef) {
+          details.baseRef = parsed.diffReference?.baseRef || parsed.baseRef;
+        }
       } catch {
       }
     }
   }
   if (!details.commitSha) {
-    const headMatch = promptOrText.match(/HEAD REF:\s*([0-9a-f]{7,40})/i);
+    const headMatch = rawText.match(/HEAD REF:\s*([0-9a-f]{7,40})/i);
     if (headMatch) details.commitSha = headMatch[1];
   }
   if (!details.baseRef) {
-    const baseMatch = promptOrText.match(/BASE REF:\s*([0-9a-f]{7,40})/i);
+    const baseMatch = rawText.match(/BASE REF:\s*([0-9a-f]{7,40})/i);
     if (baseMatch) details.baseRef = baseMatch[1];
   }
   if (repoRoot && (!details.commitSha || !details.changedFiles)) {
