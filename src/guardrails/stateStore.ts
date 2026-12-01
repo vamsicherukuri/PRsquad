@@ -16,14 +16,29 @@ export const AUDIT_FILE = "audit.jsonl";
 let cachedRepoRoot: string | null = null;
 
 /**
+ * Strips Windows extended-length path prefixes (\\?\ and \\?\UNC\) so native
+ * tools like git and cmd.exe can use the path as cwd without failing.
+ */
+export function normalizeOsPath(inputPath: string): string {
+  if (!inputPath) return inputPath;
+  if (inputPath.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + inputPath.slice(8);
+  }
+  if (inputPath.startsWith("\\\\?\\")) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
+
+/**
  * Resolves the repository root directory safely.
  * Supports explicit working directories (such as isolated Copilot worktrees).
  */
 export function getRepoRoot(preferredDir?: string): string {
-  let startDir = preferredDir || process.cwd();
+  let startDir = normalizeOsPath(preferredDir || process.cwd());
   try {
     if (existsSync(startDir)) {
-      startDir = realpathSync.native(startDir);
+      startDir = normalizeOsPath(realpathSync.native(startDir));
     }
   } catch {}
   try {
@@ -32,7 +47,7 @@ export function getRepoRoot(preferredDir?: string): string {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return stdout.trim().replace(/\\/g, "/");
+    return normalizeOsPath(stdout.trim()).replace(/\\/g, "/");
   } catch {
     if (cachedRepoRoot && !preferredDir) return cachedRepoRoot;
     const fallback = startDir.replace(/\\/g, "/");
@@ -46,9 +61,10 @@ export function getRepoRoot(preferredDir?: string): string {
  * Completely repository- and technology-agnostic.
  */
 export function getRepoOwnerAndName(rootDir: string = getRepoRoot()): { owner: string; repo: string } {
+  const safeRootDir = normalizeOsPath(rootDir);
   try {
     const remoteUrl = execSync("git remote get-url origin", {
-      cwd: rootDir,
+      cwd: safeRootDir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
@@ -58,6 +74,27 @@ export function getRepoOwnerAndName(rootDir: string = getRepoRoot()): { owner: s
     }
   } catch {}
   return { owner: "", repo: "" };
+}
+
+/**
+ * Resolves repository identity fail-closed.
+ * Throws an explicit error if neither remote origin nor state provides repository identity.
+ */
+export function requireRepoIdentity(
+  rootDir: string = getRepoRoot(),
+  state?: WorkflowState
+): { owner: string; repo: string } {
+  const remote = getRepoOwnerAndName(rootDir);
+  const owner = state?.issue?.owner || remote.owner;
+  const repo = state?.issue?.repo || remote.repo;
+
+  if (!owner || !repo) {
+    throw new Error(
+      "MISSING_REPOSITORY_CONTEXT: Unable to determine GitHub owner/repository from Git remote origin or issue state. Execution halted fail-closed."
+    );
+  }
+
+  return { owner, repo };
 }
 
 /**
@@ -201,11 +238,12 @@ export function ensureGatedChangeDir(rootDir: string = getRepoRoot()): string {
 }
 
 /**
- * Loads the current workflow state, or initializes a default state if not present.
+ * Loads the current workflow state strictly from the active repo/worktree root,
+ * or initializes a default state if not present.
+ * Never inherits another worktree's or parent repo's state.json across issue boundaries.
  */
 export function loadState(rootDir: string = getRepoRoot()): WorkflowState {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, STATE_FILE);
+  const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   if (existsSync(filePath)) {
     try {
       const raw = readFileSync(filePath, "utf-8");
@@ -241,29 +279,13 @@ export function loadState(rootDir: string = getRepoRoot()): WorkflowState {
 }
 
 /**
- * Persists the workflow state to .gated-change/state.json.
+ * Persists the workflow state strictly to the active repo/worktree's .gated-change/state.json.
  */
 export function saveState(state: WorkflowState, rootDir: string = getRepoRoot()): void {
   ensureGatedChangeDir(rootDir);
   state.updatedAt = new Date().toISOString();
   const filePath = join(rootDir, GATED_CHANGE_DIR, STATE_FILE);
   writeFileSync(filePath, JSON.stringify(state, null, 2), "utf-8");
-
-  // Synchronize to parent repo if running inside an isolated git worktree
-  try {
-    const gitCommonDir = execSync("git rev-parse --git-common-dir", {
-      cwd: rootDir,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (gitCommonDir) {
-      const parentRepo = resolve(rootDir, gitCommonDir, "..");
-      if (parentRepo.replace(/\\/g, "/") !== rootDir.replace(/\\/g, "/")) {
-        ensureGatedChangeDir(parentRepo);
-        writeFileSync(join(parentRepo, GATED_CHANGE_DIR, STATE_FILE), JSON.stringify(state, null, 2), "utf-8");
-      }
-    }
-  } catch {}
 }
 
 /**
@@ -271,8 +293,23 @@ export function saveState(state: WorkflowState, rootDir: string = getRepoRoot())
  * Automatically invalidates stale locks if the issue number does not match current state.
  */
 export function loadApprovalLock(rootDir: string = getRepoRoot()): ApprovalLock | null {
-  const searchDir = findGatedChangeDir(rootDir);
-  const filePath = join(searchDir, LOCK_FILE);
+  let filePath = join(rootDir, GATED_CHANGE_DIR, LOCK_FILE);
+  if (!existsSync(filePath)) {
+    // Check parent git common repository for an approval lock if running inside an isolated worktree
+    try {
+      const gitCommonDir = execSync("git rev-parse --git-common-dir", {
+        cwd: rootDir,
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (gitCommonDir) {
+        const parentLock = join(resolve(rootDir, gitCommonDir, ".."), GATED_CHANGE_DIR, LOCK_FILE);
+        if (existsSync(parentLock)) {
+          filePath = parentLock;
+        }
+      }
+    } catch {}
+  }
   if (!existsSync(filePath)) {
     const state = loadState(rootDir);
     if (state.humanApproval && state.approvedScope) {

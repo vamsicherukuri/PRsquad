@@ -18,17 +18,6 @@ export interface ToolingConfig {
   isExplicitConfig: boolean;
 }
 
-export const SUPPORTED_STACKS = [
-  "npm",
-  "maven",
-  "gradle",
-  "pytest",
-  "cargo",
-  "go",
-  "dotnet",
-  "unknown"
-] as const;
-
 /**
  * Detects the repository's stack by inspecting project marker files.
  */

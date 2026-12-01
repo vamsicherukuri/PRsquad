@@ -1,0 +1,7 @@
+{
+  "name": "prsquad-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Visual 7-stage interactive pipeline canvas for PRSquad workflow."
+}

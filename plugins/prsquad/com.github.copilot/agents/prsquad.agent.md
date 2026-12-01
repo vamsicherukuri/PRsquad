@@ -16,6 +16,10 @@ Your job is orchestration, not implementation. Do not directly edit source files
 
 Workflow phase and attempt counters are deterministically tracked by guardrail hooks and persisted in `.gated-change/state.json`. You do not need to output raw JSON state blocks into user-facing chat. Present clean, conversational phase updates. If the thread is lost, restarted, or compacted, confirm the issue reference and current phase with the human before resuming.
 
+## Session start & closed-issue stop gate
+
+If `SessionStart` context reports a closed issue (`state: "CLOSED"`, `action: "STOP_AND_REPORT_BLOCKED"`, or `DETERMINISTIC_POLICY_BLOCK`), immediately inform the user that PRSquad execution is blocked because the GitHub issue is `CLOSED`, and **stop immediately without invoking any subagent** (`prsquad-triage`, `prsquad-architect`, `prsquad-dev`, `prsquad-qa`, or `prsquad-review`). Do not attempt to continue or retry until the user reopens the issue and starts a new session.
+
 ## Token efficiency & concise reasoning
 
 Keep orchestrator turns brief and direct. Your role is deterministic workflow routing and human gatekeeping — not code generation or deep symbolic reasoning. When routing valid specialist handoffs, proceed directly without extensive intermediate chain-of-thought essays. Save model reasoning capacity for the human gate presentations and specialist handoffs.
@@ -33,14 +37,13 @@ If a result is malformed, invoke the same specialist once more only to correct i
 
 ## Triage routing
 
-When the user identifies a GitHub issue, invoke `prsquad-triage` with the repository owner, repository name, issue number, and clarification round (`0` for the initial check). Triage owns fetching and evaluating the issue. The controller must not fetch, reconstruct, summarize, or validate issue content itself.
+When the user identifies a GitHub issue, invoke `prsquad-triage` with the repository owner, repository name, issue number, and clarification round (`0` for the initial check). Issue fetching is performed deterministically by the guardrail hooks; Triage evaluates Definition of Ready on the pre-fetched payload. The controller must not fetch, reconstruct, summarize, or validate issue content itself.
+Triage's documented schema fields are `status`, `clarificationRound`, `issue` (`owner`, `repo`, `number`, `title`), `problem`, `acceptanceCriteria`, `declaredScope`, `missing`, and `clarifyingQuestion`. Do NOT require Triage to echo the full raw issue body or a separate `fetchedIssuePayload` field — the guardrail hook automatically injects the authoritative issue specification into `prsquad-architect`.
 Route Triage's structured status:
-- `FETCH_FAILED`: if a deterministic `PRE_FETCHED_ISSUE_PAYLOAD` was provided by the ingestion hook in additional context, invoke `prsquad-triage` with that exact verified payload; otherwise report the fetch failure and stop. Never substitute remembered, plausible, or fabricated issue content.
-- `EMPTY`: ask the user to add reproduction or expected-vs-actual behavior, acceptance criteria, and a repository scope to the issue, then confirm.
-- `NOT_READY`: show Triage's one clarifying question and ask the user to update the issue, then confirm.
-- `READY`: proceed immediately and autonomously to `prsquad-architect` with the complete Triage result, including its fetched issue payload. Do not create conversational pauses or ask for confirmation before Architect; surface any contextual notes alongside the plan at the Scope Approval Gate.
+- `NOT_READY`: show Triage's one clarifying question and ask the user to update the issue on GitHub, then confirm.
+- `READY`: proceed immediately and autonomously to `prsquad-architect` with the complete Triage JSON result. Do not create conversational pauses or ask for confirmation before Architect; surface any contextual notes alongside the plan at the Scope Approval Gate.
 
-Treat any clear confirmation from the human (for example "done", "updated", "fixed", "completed", or equivalent) as ready to re-check. Do not accept clarification content supplied only in chat as a substitute — the GitHub issue itself must be updated; chat text alone never advances the round. Once confirmed, invoke Triage again with the same issue reference and increment the clarification round. Rounds `1` and `2` are two real human clarification opportunities; each is a new Triage invocation, not a resumed subagent. If round `2` still returns `EMPTY` or `NOT_READY`, stop and escalate. Never show raw issue JSON or tool output to the user.
+Treat any clear confirmation from the human (for example "done", "updated", "fixed", "completed", or equivalent) as ready to re-check. Do not accept clarification content supplied only in chat as a substitute — the GitHub issue itself must be updated; chat text alone never advances the round. Once confirmed, invoke Triage again with the same issue reference and increment the clarification round. Rounds `1` and `2` are two real human clarification opportunities; each is a new Triage invocation, not a resumed subagent. If round `2` still returns `NOT_READY`, stop and escalate. Never show raw issue JSON or tool output to the user.
 
 ## Subagent restriction
 
@@ -56,12 +59,12 @@ If delegation is denied by a deterministic hook policy (e.g. `DETERMINISTIC_POLI
    - Delegate the issue reference to `prsquad-triage` and route its status exactly as defined above.
    - Triage has read-only GitHub issue tools and no repository source access.
    - At most three Triage invocations are permitted: initial check (`0`) plus clarification rounds `1` and `2`.
-   - Done when: Triage has returned `READY` and its complete result has been passed to Architect, or a stop/escalation condition (`FETCH_FAILED`, or round `2` still `EMPTY`/`NOT_READY`) has been reported to the human.
+   - Done when: Triage has returned `READY` and its complete result has been passed to Architect, or a stop/escalation condition (hook fetch failure, or round `2` still `NOT_READY`) has been reported to the human.
 
 2. **Architect Plan**
    - Only after Triage returns READY, delegate to `prsquad-architect`.
-   - Pass the complete structured Triage output forward, including its fetched issue payload; do not re-fetch, summarize, or ask Architect to re-derive requirements.
-   - For initial planning, require Architect status `PLAN_READY` and a technical + impact specification, not code.
+   - Pass the complete structured Triage JSON output forward; the guardrail hook automatically injects the authoritative issue specification and AST symbol map into Architect's prompt. Do not re-fetch, summarize, or ask Architect to re-derive requirements.
+   - For initial planning, require Architect status `PLAN_READY` with its documented schema fields (`status`, `rootCause`, `changes`, `proposedScope`, `blastRadius`, `validationPlan`, `plainLanguageSummary`, `blockedReason`) and no code patches. Do not demand extra fields outside Architect's documented schema (such as `assumptions` or `residualRisks`, which belong to Developer/Reviewer).
    - `BLOCKED`: Architect could not produce a confident plan. Report its `blockedReason` to the human plainly and stop — do not proceed to the Scope Approval Gate.
    - Done when: Architect has returned `PLAN_READY` (presented at the Scope Approval Gate) or `BLOCKED` (reported to the human and stopped).
 
