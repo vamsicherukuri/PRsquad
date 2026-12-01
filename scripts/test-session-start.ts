@@ -3,7 +3,7 @@
  * Tests:
  * 1. Worktree & branch issue resolution when prompt is just "resolve issue"
  * 2. Closed issue deterministic fail-closed policy block
- * 3. Atomic intake authorization via StateController
+ * 3. Intake authorization through the session-start controller entry point
  * 4. Issue cache creation with comments stripped (.gated-change/issue-cache.json)
  * 5. Session resume preserving advanced phases (ARCHITECTING, DEVELOPING, etc.)
  * 6. StateController state machine transition matrix validation
@@ -165,9 +165,9 @@ async function runSessionStartSuite() {
     }
 
     // -----------------------------------------------------------------------
-    // TEST 3: StateController Atomic Intake Authorization
+    // TEST 3: Session-start issue validation and intake authorization
     // -----------------------------------------------------------------------
-    console.log("\nTest 3: StateController Atomic Intake Authorization");
+    console.log("\nTest 3: Session-start Issue Validation and Intake Authorization");
     {
       const issueData = {
         owner: "test-owner",
@@ -181,33 +181,48 @@ async function runSessionStartSuite() {
         state: "OPEN",
       };
 
-      const mockCachePath = path.join(tempDir, ".gated-change", "issue-cache.json");
-      const updatedState = StateController.authorizeIntake(
+      const updatedState = StateController.recordIssueValidation(
         tempDir,
-        issueData,
-        mockCachePath,
+        {
+          validation: "PASS",
+          issue: issueData,
+          intake: "READY",
+          issueSnapshot: "issue-cache.json",
+          nextStage: "INTAKE",
+        },
         "test-session-123"
       );
 
-      assert(updatedState.phase === "INTAKE", "authorizeIntake sets state.phase to INTAKE");
-      assert(updatedState.issue.number === 42, "authorizeIntake records issue number 42");
-      assert(updatedState.activeBranch === "fix/issue-42", "authorizeIntake sets branch to fix/issue-42");
+      assert(updatedState.phase === "INTAKE", "Issue validation authorizes the INTAKE phase");
+      assert(updatedState.issue.number === 42, "Issue validation records issue number 42");
+      assert(updatedState.activeBranch === "fix/issue-42", "Issue validation records branch fix/issue-42");
+      const persistedState = loadState(tempDir);
+      assert(
+        persistedState.issueValidation === "PASS" &&
+        persistedState.intakeEligibility === "READY" &&
+        persistedState.issueSnapshot === "issue-cache.json" &&
+        persistedState.sessionId === "test-session-123",
+        "Persisted handoff contains validation, intake eligibility, snapshot reference, and session identity"
+      );
 
       // Verify in-memory dashboard projection synced and dashboard.json eliminated
       const dashFile = path.join(tempDir, ".gated-change", "dashboard.json");
       assert(!fs.existsSync(dashFile), "dashboard.json file is eliminated to maintain single source of truth");
       const dashContent = loadDashboardState(tempDir);
-      assert(dashContent !== null, "Dashboard in-memory projection exists after authorizeIntake");
+      assert(dashContent !== null, "Dashboard in-memory projection exists after issue validation");
       assert(dashContent?.phases?.intake?.status === "INTAKE_AUTHORIZED", "Dashboard intake phase status is set to INTAKE_AUTHORIZED");
       assert(dashContent?.issueNumber === 42, "Dashboard records issue number 42");
 
       // Verify audit.jsonl recorded entry
       const auditFile = path.join(tempDir, ".gated-change", "audit.jsonl");
-      assert(fs.existsSync(auditFile), "Audit log exists after authorizeIntake");
+      assert(fs.existsSync(auditFile), "Audit log exists after issue validation");
       const auditLines = fs.readFileSync(auditFile, "utf-8").trim().split("\n");
       const lastAudit = JSON.parse(auditLines[auditLines.length - 1]);
-      assert(lastAudit.action === "intake_stage_authorized", "Audit log records intake_stage_authorized action");
-      assert(lastAudit.details.status === "INTAKE_AUTHORIZED", "Audit details show status INTAKE_AUTHORIZED");
+      assert(lastAudit.action === "issue_validation_recorded", "Audit log records the production issue validation action");
+      assert(
+        lastAudit.details.validation === "PASS" && lastAudit.details.intake === "READY",
+        "Audit details record validation and intake eligibility"
+      );
     }
 
     // -----------------------------------------------------------------------

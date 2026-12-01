@@ -4,13 +4,6 @@ export interface Issue {
   body: string;
 }
 
-export interface TriageResult {
-  ready: boolean;
-  missing: string[];
-  declaredScope: string | null;
-  clarifyingQuestion: string | null;
-}
-
 export interface PlanChange {
   file: string;
   type: "ADD" | "MODIFY" | "DELETE";
@@ -29,8 +22,7 @@ export interface Plan {
 
 /**
  * Matches the real plugin's prsquad-triage schema (plugins/prsquad/com.github.copilot/
- * agents/prsquad-triage.agent.md) - distinct from the older TriageResult above, which
- * src/actions/*.ts still uses against the separate harness/agents/*.agent.md copies.
+ * agents/prsquad-triage.agent.md).
  */
 export interface PluginTriageResult {
   status: "FETCH_FAILED" | "EMPTY" | "NOT_READY" | "READY";

@@ -152,7 +152,6 @@ export function sliceCopilotInstructions(
     }
 
     const combined = matchedSections.join("\n\n");
-    const approxTokens = Math.ceil(combined.length / 4);
 
     const TRUNCATION_NOTICE = "\n\n*[Note: Remaining sections truncated to protect context budget. Consult .github/copilot-instructions.md for full guidance.]*";
     const totalCharBudget = MAX_INSTRUCTION_TOKENS * 4;

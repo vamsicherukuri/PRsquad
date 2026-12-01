@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // scripts/guardrails/hook-session-start.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join4 } from "node:path";
 
 // src/guardrails/ingestIssue.ts
@@ -1207,69 +1207,6 @@ var StateController = class _StateController {
     return state;
   }
   /**
-   * Atomically authorizes the intake stage for an issue and persists
-   * state.json and audit.jsonl in one unified commit.
-   */
-  static authorizeIntake(rootDir, issue, cacheFilePath, sessionId) {
-    const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync4(gatedDir)) {
-      mkdirSync2(gatedDir, { recursive: true });
-    }
-    const state = loadState(rootDir);
-    if (sessionId) {
-      state.sessionId = sessionId;
-    }
-    state.issueValidation = "PASS";
-    state.intakeEligibility = "READY";
-    state.issueSnapshot = cacheFilePath;
-    state.issue = {
-      owner: issue.owner,
-      repo: issue.repo,
-      number: issue.number,
-      title: issue.title,
-      body: issue.body
-    };
-    state.phase = "INTAKE";
-    state.activeBranch = `fix/issue-${issue.number}`;
-    state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    saveState(state, rootDir);
-    syncWorkflowDashboard(rootDir, {
-      owner: issue.owner,
-      repo: issue.repo,
-      issueNumber: issue.number,
-      issueTitle: issue.title,
-      activeBranch: `fix/issue-${issue.number}`,
-      sessionId: sessionId || state.sessionId,
-      phase: "intake",
-      status: "INTAKE_AUTHORIZED",
-      summary: `Session initialized & issue #${issue.number} verified OPEN. Authorized for Intake triage.`,
-      details: {
-        issueNumber: issue.number,
-        title: issue.title,
-        author: issue.author,
-        state: issue.state,
-        cacheFile: cacheFilePath
-      }
-    });
-    appendAuditLog(
-      {
-        sessionId: sessionId || state.sessionId,
-        agent: "controller",
-        action: "intake_stage_authorized",
-        decision: "allow",
-        details: {
-          issueNumber: issue.number,
-          title: issue.title,
-          phase: "INTAKE_TRIAGE",
-          status: "INTAKE_AUTHORIZED",
-          cacheFile: cacheFilePath
-        }
-      },
-      rootDir
-    );
-    return state;
-  }
-  /**
    * Pauses the workflow due to validation failure, closed issue, or policy block.
    * Atomically records reason in state.json and audit.jsonl.
    */
@@ -1647,7 +1584,7 @@ async function runSessionStart(input = {}) {
     cachedAt: (/* @__PURE__ */ new Date()).toISOString(),
     source: "sessionStart"
   };
-  writeFileSync4(cacheFile, JSON.stringify(cacheContent, null, 2), "utf-8");
+  writeFileSync3(cacheFile, JSON.stringify(cacheContent, null, 2), "utf-8");
   StateController.recordIssueValidation(
     repoRoot,
     {
@@ -1686,7 +1623,7 @@ async function main() {
   let rawInput = "";
   if (!process.stdin.isTTY) {
     try {
-      rawInput = readFileSync5(0, "utf-8");
+      rawInput = readFileSync4(0, "utf-8");
     } catch {
     }
   }

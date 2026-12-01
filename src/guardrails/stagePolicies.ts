@@ -79,7 +79,6 @@ export interface StageValidationResult {
 export interface StagePolicy {
   stage: WorkflowPhase;
   agentAliases: string[];
-  allowedPriorPhases: string[];
 
   // Step 2: Authorize
   checkPrerequisites: (ctx: StageContext) => PrerequisiteResult;
@@ -391,7 +390,6 @@ export function buildQAHandoffPayload(
 export const IntakePolicy: StagePolicy = {
   stage: "INTAKE",
   agentAliases: ["prsquad-triage", "prsquad-intake", "gated-change-intake", "intake", "triage"],
-  allowedPriorPhases: ["INITIAL", "INTAKE", "INTAKE_TRIAGE", "PAUSED"],
 
   checkPrerequisites(ctx: StageContext): PrerequisiteResult {
     if (ctx.state.issueValidation === "FAIL" || ctx.state.intakeEligibility === "BLOCKED") {
@@ -495,9 +493,8 @@ export const IntakePolicy: StagePolicy = {
 export const ArchitectPolicy: StagePolicy = {
   stage: "ARCHITECTING",
   agentAliases: ["prsquad-architect", "gated-change-architect", "architect"],
-  allowedPriorPhases: ["ARCHITECTING", "INTAKE", "DEVELOPING", "AWAITING_SCOPE_APPROVAL"],
 
-  checkPrerequisites(ctx: StageContext): PrerequisiteResult {
+  checkPrerequisites(_ctx: StageContext): PrerequisiteResult {
     return { allowed: true };
   },
 
@@ -532,7 +529,7 @@ export const ArchitectPolicy: StagePolicy = {
     };
   },
 
-  validateOutput(rawOutput: any, ctx: StageContext): StageValidationResult {
+  validateOutput(rawOutput: any, _ctx: StageContext): StageValidationResult {
     const archVal = validateArchitect(rawOutput);
     const archStatus = archVal.valid ? archVal.data.status : "HANDOFF_INVALID";
     return {
@@ -624,7 +621,6 @@ export const ArchitectPolicy: StagePolicy = {
 export const DeveloperPolicy: StagePolicy = {
   stage: "DEVELOPING",
   agentAliases: ["prsquad-dev", "prsquad-developer", "gated-change-developer", "developer"],
-  allowedPriorPhases: ["DEVELOPING", "TESTING", "REVIEWING", "AWAITING_SCOPE_APPROVAL", "PLAN_READY"],
 
   checkPrerequisites(ctx: StageContext): PrerequisiteResult {
     let lock = ctx.lock;
@@ -1060,7 +1056,6 @@ export const DeveloperPolicy: StagePolicy = {
 export const QAPolicy: StagePolicy = {
   stage: "QA_VALIDATING",
   agentAliases: ["prsquad-qa", "gated-change-qa", "qa"],
-  allowedPriorPhases: ["TESTING", "DEVELOPING", "QA_VALIDATING"],
 
   checkPrerequisites(ctx: StageContext): PrerequisiteResult {
     const dashData = loadDashboardState(ctx.repoRoot);
@@ -1186,7 +1181,7 @@ export const QAPolicy: StagePolicy = {
     };
   },
 
-  validateOutput(rawOutput: any, ctx: StageContext): StageValidationResult {
+  validateOutput(rawOutput: any, _ctx: StageContext): StageValidationResult {
     const qaVal = validateQA(rawOutput);
     const qaVerdict = qaVal.valid ? qaVal.data.verdict : "HANDOFF_INVALID";
     return {
@@ -1292,7 +1287,6 @@ export const QAPolicy: StagePolicy = {
 export const ReviewerPolicy: StagePolicy = {
   stage: "REVIEWING",
   agentAliases: ["prsquad-review", "prsquad-reviewer", "gated-change-reviewer", "reviewer"],
-  allowedPriorPhases: ["REVIEWING"],
 
   checkPrerequisites(ctx: StageContext): PrerequisiteResult {
     const dashData = loadDashboardState(ctx.repoRoot);
@@ -1402,7 +1396,7 @@ export const ReviewerPolicy: StagePolicy = {
     };
   },
 
-  validateOutput(rawOutput: any, ctx: StageContext): StageValidationResult {
+  validateOutput(rawOutput: any, _ctx: StageContext): StageValidationResult {
     const revVal = validateReview(rawOutput);
     const verdict = revVal.valid ? revVal.data.assessment : "HANDOFF_INVALID";
     return {

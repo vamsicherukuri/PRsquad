@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // scripts/guardrails/hook-verify-gate.ts
-import { existsSync as existsSync9, readFileSync as readFileSync8, readdirSync as readdirSync4, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync9, readFileSync as readFileSync7, readdirSync as readdirSync4, statSync as statSync3 } from "node:fs";
 import { join as join8 } from "node:path";
 import { homedir as homedir3 } from "node:os";
 import { execSync as execSync6 } from "node:child_process";
@@ -1261,7 +1261,7 @@ function extractReviewerDetails(toolResultOrText) {
 }
 
 // src/guardrails/stagePolicies.ts
-import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync8, readFileSync as readFileSync6 } from "node:fs";
 import { join as join7 } from "node:path";
 import { execSync as execSync5, execFileSync as execFileSync2 } from "node:child_process";
 
@@ -1460,69 +1460,6 @@ var StateController = class _StateController {
           issueNumber: issueNum,
           snapshot: record.issueSnapshot,
           reason: record.reason
-        }
-      },
-      rootDir
-    );
-    return state;
-  }
-  /**
-   * Atomically authorizes the intake stage for an issue and persists
-   * state.json and audit.jsonl in one unified commit.
-   */
-  static authorizeIntake(rootDir, issue, cacheFilePath, sessionId) {
-    const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync3(gatedDir)) {
-      mkdirSync2(gatedDir, { recursive: true });
-    }
-    const state = loadState(rootDir);
-    if (sessionId) {
-      state.sessionId = sessionId;
-    }
-    state.issueValidation = "PASS";
-    state.intakeEligibility = "READY";
-    state.issueSnapshot = cacheFilePath;
-    state.issue = {
-      owner: issue.owner,
-      repo: issue.repo,
-      number: issue.number,
-      title: issue.title,
-      body: issue.body
-    };
-    state.phase = "INTAKE";
-    state.activeBranch = `fix/issue-${issue.number}`;
-    state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    saveState(state, rootDir);
-    syncWorkflowDashboard(rootDir, {
-      owner: issue.owner,
-      repo: issue.repo,
-      issueNumber: issue.number,
-      issueTitle: issue.title,
-      activeBranch: `fix/issue-${issue.number}`,
-      sessionId: sessionId || state.sessionId,
-      phase: "intake",
-      status: "INTAKE_AUTHORIZED",
-      summary: `Session initialized & issue #${issue.number} verified OPEN. Authorized for Intake triage.`,
-      details: {
-        issueNumber: issue.number,
-        title: issue.title,
-        author: issue.author,
-        state: issue.state,
-        cacheFile: cacheFilePath
-      }
-    });
-    appendAuditLog(
-      {
-        sessionId: sessionId || state.sessionId,
-        agent: "controller",
-        action: "intake_stage_authorized",
-        decision: "allow",
-        details: {
-          issueNumber: issue.number,
-          title: issue.title,
-          phase: "INTAKE_TRIAGE",
-          status: "INTAKE_AUTHORIZED",
-          cacheFile: cacheFilePath
         }
       },
       rootDir
@@ -1729,7 +1666,7 @@ var StateController = class _StateController {
 
 // src/guardrails/symbolSweep.ts
 import { createRequire as createRequire2 } from "node:module";
-import { existsSync as existsSync4, readFileSync as readFileSync4, readdirSync, statSync } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync3, readdirSync, statSync } from "node:fs";
 import { join as join3 } from "node:path";
 var _cachedTs = void 0;
 function getTsCompiler() {
@@ -1745,7 +1682,7 @@ function getTsCompiler() {
 function extractExportedSymbols(filePath, rootDir = process.cwd()) {
   const full = join3(rootDir, filePath);
   if (!existsSync4(full)) return [];
-  const content = readFileSync4(full, "utf-8");
+  const content = readFileSync3(full, "utf-8");
   const symbols = /* @__PURE__ */ new Set();
   const ts = getTsCompiler();
   if (ts) {
@@ -1901,7 +1838,7 @@ function runSymbolSweep(changedFiles, approvedScopePrefix, rootDir = process.cwd
   const externalReferencesFound = [];
   for (const extFile of externalFiles) {
     const full = join3(rootDir, extFile);
-    const content = readFileSync4(full, "utf-8");
+    const content = readFileSync3(full, "utf-8");
     const lines = content.split("\n");
     for (const sym of exportedSymbols) {
       if (sym === "default") continue;
@@ -1945,7 +1882,7 @@ function generateAstPreFetchMap(declaredScope, rootDir = process.cwd()) {
   for (const relFile of files) {
     const full = join3(rootDir, relFile);
     if (!existsSync4(full) || !statSync(full).isFile()) continue;
-    const content = readFileSync4(full, "utf-8");
+    const content = readFileSync3(full, "utf-8");
     const lines = content.split("\n");
     const fileSymbols = [];
     const lineExportRegex = /export\s+(?:default\s+)?(?:async\s+)?(function|class|const|let|var|type|interface|enum)\s+([A-Za-z0-9_$]+)/;
@@ -1986,7 +1923,7 @@ function generateAstPreFetchMap(declaredScope, rootDir = process.cwd()) {
         if (otherFile === t.file || files.includes(otherFile)) continue;
         const fullOther = join3(rootDir, otherFile);
         try {
-          const c = readFileSync4(fullOther, "utf-8");
+          const c = readFileSync3(fullOther, "utf-8");
           if (symRegex.test(c)) {
             if (!importersMap.has(otherFile)) {
               importersMap.set(otherFile, /* @__PURE__ */ new Set());
@@ -2015,7 +1952,7 @@ function generateAstPreFetchMap(declaredScope, rootDir = process.cwd()) {
 }
 
 // src/guardrails/repoSkillResolver.ts
-import { existsSync as existsSync5, readFileSync as readFileSync5, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync4, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
 import { join as join4, relative as relative2 } from "node:path";
 function parseFrontmatter(raw) {
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
@@ -2128,7 +2065,7 @@ function sliceCopilotInstructions(repoRoot, targetAgent) {
     return null;
   }
   try {
-    const raw = readFileSync5(instructionPath, "utf-8");
+    const raw = readFileSync4(instructionPath, "utf-8");
     if (!raw.trim()) return null;
     let matchedRoleKey = "prsquad-dev";
     if (isAgentMatch(targetAgent, "prsquad-architect")) matchedRoleKey = "prsquad-architect";
@@ -2165,7 +2102,6 @@ function sliceCopilotInstructions(repoRoot, targetAgent) {
       return null;
     }
     const combined = matchedSections.join("\n\n");
-    const approxTokens = Math.ceil(combined.length / 4);
     const TRUNCATION_NOTICE = "\n\n*[Note: Remaining sections truncated to protect context budget. Consult .github/copilot-instructions.md for full guidance.]*";
     const totalCharBudget = MAX_INSTRUCTION_TOKENS * 4;
     if (combined.length > totalCharBudget) {
@@ -2214,7 +2150,7 @@ function resolveRepoSkills(repoRoot, targetAgent, approvedScope) {
       if (seenPaths.has(file)) continue;
       seenPaths.add(file);
       try {
-        const raw = readFileSync5(file, "utf-8");
+        const raw = readFileSync4(file, "utf-8");
         const { data, content } = parseFrontmatter(raw);
         const targets = Array.isArray(data.targets) ? data.targets : [data.targets || "prsquad-dev", "prsquad-architect"];
         const roleMatches = targets.some((t) => isAgentMatch(targetAgent, t));
@@ -2261,7 +2197,7 @@ ${skill.content}`);
 }
 
 // src/guardrails/toolingBridge.ts
-import { existsSync as existsSync6, readFileSync as readFileSync6, readdirSync as readdirSync3 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync5, readdirSync as readdirSync3 } from "node:fs";
 import { join as join5 } from "node:path";
 function detectRepoStack(rootDir = getRepoRoot()) {
   const explicitPaths = [
@@ -2271,7 +2207,7 @@ function detectRepoStack(rootDir = getRepoRoot()) {
   for (const configPath of explicitPaths) {
     if (existsSync6(configPath)) {
       try {
-        const raw = readFileSync6(configPath, "utf-8");
+        const raw = readFileSync5(configPath, "utf-8");
         const parsed = JSON.parse(raw);
         if (parsed.tooling && parsed.tooling.testCommand) {
           return {
@@ -3179,7 +3115,6 @@ function buildQAHandoffPayload(repoPath, stateObj, fallbackPrompt) {
 var IntakePolicy = {
   stage: "INTAKE",
   agentAliases: ["prsquad-triage", "prsquad-intake", "gated-change-intake", "intake", "triage"],
-  allowedPriorPhases: ["INITIAL", "INTAKE", "INTAKE_TRIAGE", "PAUSED"],
   checkPrerequisites(ctx) {
     if (ctx.state.issueValidation === "FAIL" || ctx.state.intakeEligibility === "BLOCKED") {
       return {
@@ -3200,7 +3135,7 @@ var IntakePolicy = {
     const cachePath = candidates.find((p) => existsSync8(p));
     if (cachePath) {
       try {
-        const cached = JSON.parse(readFileSync7(cachePath, "utf-8"));
+        const cached = JSON.parse(readFileSync6(cachePath, "utf-8"));
         addCtx = `### \u{1F4CB} Authority Issue Specification (Cached Snapshot)
 \`\`\`json
 ${JSON.stringify(cached, null, 2)}
@@ -3274,8 +3209,7 @@ ${JSON.stringify(cached, null, 2)}
 var ArchitectPolicy = {
   stage: "ARCHITECTING",
   agentAliases: ["prsquad-architect", "gated-change-architect", "architect"],
-  allowedPriorPhases: ["ARCHITECTING", "INTAKE", "DEVELOPING", "AWAITING_SCOPE_APPROVAL"],
-  checkPrerequisites(ctx) {
+  checkPrerequisites(_ctx) {
     return { allowed: true };
   },
   buildInputContext(ctx) {
@@ -3312,7 +3246,7 @@ ${ctx.prompt}` : ctx.prompt,
       additionalContext: addCtx || void 0
     };
   },
-  validateOutput(rawOutput, ctx) {
+  validateOutput(rawOutput, _ctx) {
     const archVal = validateArchitect(rawOutput);
     const archStatus = archVal.valid ? archVal.data.status : "HANDOFF_INVALID";
     return {
@@ -3376,7 +3310,6 @@ ${ctx.prompt}` : ctx.prompt,
 var DeveloperPolicy = {
   stage: "DEVELOPING",
   agentAliases: ["prsquad-dev", "prsquad-developer", "gated-change-developer", "developer"],
-  allowedPriorPhases: ["DEVELOPING", "TESTING", "REVIEWING", "AWAITING_SCOPE_APPROVAL", "PLAN_READY"],
   checkPrerequisites(ctx) {
     let lock = ctx.lock;
     if (!lock) {
@@ -3384,7 +3317,7 @@ var DeveloperPolicy = {
       let existingLockStatus = null;
       if (existsSync8(lockFilePath)) {
         try {
-          const raw = JSON.parse(readFileSync7(lockFilePath, "utf-8"));
+          const raw = JSON.parse(readFileSync6(lockFilePath, "utf-8"));
           existingLockStatus = raw.status || null;
         } catch {
         }
@@ -3716,7 +3649,6 @@ ${repoIntel}` : "");
 var QAPolicy = {
   stage: "QA_VALIDATING",
   agentAliases: ["prsquad-qa", "gated-change-qa", "qa"],
-  allowedPriorPhases: ["TESTING", "DEVELOPING", "QA_VALIDATING"],
   checkPrerequisites(ctx) {
     const dashData = loadDashboardState(ctx.repoRoot);
     let devPhaseStatus = dashData?.phases?.developer?.status || "";
@@ -3845,7 +3777,7 @@ ${formatControlPlaneTelemetry(chatMeter, "Developer implementation complete. Inc
       additionalContext: addCtx || void 0
     };
   },
-  validateOutput(rawOutput, ctx) {
+  validateOutput(rawOutput, _ctx) {
     const qaVal = validateQA(rawOutput);
     const qaVerdict = qaVal.valid ? qaVal.data.verdict : "HANDOFF_INVALID";
     return {
@@ -3924,7 +3856,6 @@ ${formatControlPlaneTelemetry(chatMeter, "Developer implementation complete. Inc
 var ReviewerPolicy = {
   stage: "REVIEWING",
   agentAliases: ["prsquad-review", "prsquad-reviewer", "gated-change-reviewer", "reviewer"],
-  allowedPriorPhases: ["REVIEWING"],
   checkPrerequisites(ctx) {
     const dashData = loadDashboardState(ctx.repoRoot);
     const qaStatus = dashData?.phases?.qa?.status || ctx.state.phases?.qa?.status;
@@ -4023,7 +3954,7 @@ ${formatControlPlaneTelemetry(chatMeter, "QA verification complete and passed. I
       additionalContext: addCtx || void 0
     };
   },
-  validateOutput(rawOutput, ctx) {
+  validateOutput(rawOutput, _ctx) {
     const revVal = validateReview(rawOutput);
     const verdict = revVal.valid ? revVal.data.assessment : "HANDOFF_INVALID";
     return {
@@ -4152,7 +4083,7 @@ function resolveIssueNumber(input, toolArgs, state, lock) {
     const repoRoot = getRepoRoot(effectiveCwd);
     const cacheFile = join8(repoRoot, ".gated-change", "issue-cache.json");
     if (existsSync9(cacheFile)) {
-      const parsed = JSON.parse(readFileSync8(cacheFile, "utf-8"));
+      const parsed = JSON.parse(readFileSync7(cacheFile, "utf-8"));
       if (parsed?.number && Number(parsed.number) > 0) {
         return Number(parsed.number);
       }
@@ -4191,7 +4122,7 @@ async function main() {
                 try {
                   const stat = statSync3(stateFile);
                   if (stat.mtimeMs > bestMtime) {
-                    const parsed = JSON.parse(readFileSync8(stateFile, "utf-8"));
+                    const parsed = JSON.parse(readFileSync7(stateFile, "utf-8"));
                     if (parsed) {
                       bestMtime = stat.mtimeMs;
                       bestState = parsed;
@@ -4243,7 +4174,7 @@ async function main() {
   let rawInput = "";
   if (!process.stdin.isTTY) {
     try {
-      rawInput = readFileSync8(0, "utf-8");
+      rawInput = readFileSync7(0, "utf-8");
     } catch {
     }
   }

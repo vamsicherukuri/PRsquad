@@ -4,10 +4,9 @@
  * and maintains the single source of truth for the Gated Fix Pipeline.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
 import { execSync } from "node:child_process";
-import type { WorkflowState, WorkflowPhase, FetchedIssueData } from "./types.js";
+import type { WorkflowState } from "./types.js";
 import type { TriageHandoff } from "./handoffValidator.js";
 import {
   loadState,
@@ -274,84 +273,6 @@ export class StateController {
           issueNumber: issueNum,
           snapshot: record.issueSnapshot,
           reason: record.reason,
-        },
-      },
-      rootDir
-    );
-
-    return state;
-  }
-
-  /**
-   * Atomically authorizes the intake stage for an issue and persists
-   * state.json and audit.jsonl in one unified commit.
-   */
-  static authorizeIntake(
-    rootDir: string,
-    issue: FetchedIssueData,
-    cacheFilePath: string,
-    sessionId?: string
-  ): WorkflowState {
-    const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync(gatedDir)) {
-      mkdirSync(gatedDir, { recursive: true });
-    }
-
-    const state = loadState(rootDir);
-
-    if (sessionId) {
-      state.sessionId = sessionId;
-    }
-
-    // 1. Update state.json
-    state.issueValidation = "PASS";
-    state.intakeEligibility = "READY";
-    state.issueSnapshot = cacheFilePath;
-    state.issue = {
-      owner: issue.owner,
-      repo: issue.repo,
-      number: issue.number,
-      title: issue.title,
-      body: issue.body,
-    };
-    state.phase = "INTAKE";
-    state.activeBranch = `fix/issue-${issue.number}`;
-    state.updatedAt = new Date().toISOString();
-    saveState(state, rootDir);
-
-    // 2. Sync living dashboard
-    syncWorkflowDashboard(rootDir, {
-      owner: issue.owner,
-      repo: issue.repo,
-      issueNumber: issue.number,
-      issueTitle: issue.title,
-      activeBranch: `fix/issue-${issue.number}`,
-      sessionId: sessionId || state.sessionId,
-      phase: "intake",
-      status: "INTAKE_AUTHORIZED",
-      summary: `Session initialized & issue #${issue.number} verified OPEN. Authorized for Intake triage.`,
-      details: {
-        issueNumber: issue.number,
-        title: issue.title,
-        author: issue.author,
-        state: issue.state,
-        cacheFile: cacheFilePath,
-      },
-    });
-
-    // 3. Log audit entry
-    appendAuditLog(
-      {
-        sessionId: sessionId || state.sessionId,
-        agent: "controller",
-        action: "intake_stage_authorized",
-        decision: "allow",
-        details: {
-          issueNumber: issue.number,
-          title: issue.title,
-          phase: "INTAKE_TRIAGE",
-          status: "INTAKE_AUTHORIZED",
-          cacheFile: cacheFilePath,
         },
       },
       rootDir
