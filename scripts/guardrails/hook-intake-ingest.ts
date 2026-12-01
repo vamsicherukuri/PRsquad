@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { fetchIssueDeterministic, formatIntakePayload } from "../../src/guardrails/ingestIssue.js";
-import { loadState, saveState, appendAuditLog, isAgentMatch, getRepoOwnerAndName, getRepoRoot } from "../../src/guardrails/stateStore.js";
+import { loadState, saveState, appendAuditLog, isAgentMatch, getRepoOwnerAndName, getRepoRoot, normalizeOsPath } from "../../src/guardrails/stateStore.js";
 import { syncWorkflowDashboard } from "../../src/guardrails/issueDashboard.js";
 import type { HookInput, HookOutput } from "../../src/guardrails/types.js";
 
@@ -37,7 +37,7 @@ async function main() {
 
   // Only intercept when invoking gated-change-intake (supports qualified names)
   if (isAgentMatch(targetAgent, "gated-change-intake")) {
-    const effectiveCwd = input.cwd || process.cwd();
+    const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
     const repoRoot = getRepoRoot(effectiveCwd);
     const state = loadState(repoRoot);
     const prompt = toolArgs.prompt || input.toolArgs?.prompt || "";
@@ -107,25 +107,8 @@ async function main() {
     try {
       const issueData = fetchIssueDeterministic(owner, repo, issueNum, repoRoot);
 
-      // Deterministic lifecycle guardrail: strictly require OPEN
-      if (issueData.state && issueData.state !== "OPEN") {
-        state.issue = { owner, repo, number: issueData.number, title: issueData.title };
-        state.phase = "PAUSED";
-        saveState(state, repoRoot);
-
-        appendAuditLog({
-          sessionId: state.sessionId,
-          agent: "controller",
-          tool: "agent",
-          action: "deterministic_closed_issue_block",
-          decision: "deny",
-          details: {
-            issueNumber: issueData.number,
-            title: issueData.title,
-            state: issueData.state,
-          },
-        }, repoRoot);
-
+      // Deterministic lifecycle guardrail: strictly require OPEN (stop without writing PAUSED state or audit noise)
+      if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
         const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueData.state} on GitHub. Gated Change workflows can only be initiated on OPEN issues. Pipeline halted.`;
         const output = {
           decision: "deny",

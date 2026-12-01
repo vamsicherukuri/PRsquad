@@ -16,14 +16,29 @@ export const AUDIT_FILE = "audit.jsonl";
 let cachedRepoRoot: string | null = null;
 
 /**
+ * Strips Windows extended-length path prefixes (\\?\ and \\?\UNC\) so native
+ * tools like git and cmd.exe can use the path as cwd without failing.
+ */
+export function normalizeOsPath(inputPath: string): string {
+  if (!inputPath) return inputPath;
+  if (inputPath.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + inputPath.slice(8);
+  }
+  if (inputPath.startsWith("\\\\?\\")) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
+
+/**
  * Resolves the repository root directory safely.
  * Supports explicit working directories (such as isolated Copilot worktrees).
  */
 export function getRepoRoot(preferredDir?: string): string {
-  let startDir = preferredDir || process.cwd();
+  let startDir = normalizeOsPath(preferredDir || process.cwd());
   try {
     if (existsSync(startDir)) {
-      startDir = realpathSync.native(startDir);
+      startDir = normalizeOsPath(realpathSync.native(startDir));
     }
   } catch {}
   try {
@@ -32,7 +47,7 @@ export function getRepoRoot(preferredDir?: string): string {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return stdout.trim().replace(/\\/g, "/");
+    return normalizeOsPath(stdout.trim()).replace(/\\/g, "/");
   } catch {
     if (cachedRepoRoot && !preferredDir) return cachedRepoRoot;
     const fallback = startDir.replace(/\\/g, "/");
@@ -46,9 +61,10 @@ export function getRepoRoot(preferredDir?: string): string {
  * Completely repository- and technology-agnostic.
  */
 export function getRepoOwnerAndName(rootDir: string = getRepoRoot()): { owner: string; repo: string } {
+  const safeRootDir = normalizeOsPath(rootDir);
   try {
     const remoteUrl = execSync("git remote get-url origin", {
-      cwd: rootDir,
+      cwd: safeRootDir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
