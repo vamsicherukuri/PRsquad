@@ -15,6 +15,7 @@ import {
   saveState,
   loadApprovalLock,
   getRepoRoot,
+  normalizeOsPath,
   ensureNodeModulesInWorktree,
 } from "../../src/guardrails/stateStore.js";
 import {
@@ -199,7 +200,7 @@ async function main() {
     process.exit(0);
   }
 
-  const effectiveCwd = input.cwd || process.cwd();
+  const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
   const repoRoot = getRepoRoot(effectiveCwd);
   ensureNodeModulesInWorktree(repoRoot);
 
@@ -207,10 +208,6 @@ async function main() {
   const lock = loadApprovalLock(repoRoot);
   const resolvedIssue = resolveIssueNumber(input, toolArgs, state, lock);
   const sessionId = input.sessionId || state.sessionId || "";
-  if (sessionId && (!state.sessionId || state.sessionId !== sessionId)) {
-    state.sessionId = sessionId;
-    saveState(state, repoRoot);
-  }
 
   const prompt = String(
     toolArgs.prompt ||
@@ -236,6 +233,10 @@ async function main() {
 
   // Step 4, 5, 6: PostToolUse (Validate, Commit, Return)
   if (input.toolResult) {
+    if (sessionId && (!state.sessionId || state.sessionId !== sessionId)) {
+      state.sessionId = sessionId;
+      saveState(state, repoRoot);
+    }
     const valResult = policy.validateOutput(input.toolResult, ctx);
     const commitRes = policy.commitTransition(valResult, ctx);
 
@@ -283,6 +284,11 @@ async function main() {
 
   if (auth.lock !== undefined) {
     ctx.lock = auth.lock;
+  }
+
+  if (sessionId && (!state.sessionId || state.sessionId !== sessionId)) {
+    state.sessionId = sessionId;
+    saveState(state, repoRoot);
   }
 
   const inputCtx = policy.buildInputContext(ctx);

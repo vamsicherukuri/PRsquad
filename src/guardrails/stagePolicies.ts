@@ -168,6 +168,7 @@ export function sanitizeSpecialistHandoff(rawText: string, agentName?: string): 
         if (parsed.status) {
           const files = parsed.filesChanged || parsed.changedFiles || [];
           return `\`\`\`json\n${JSON.stringify({
+            ...parsed,
             status: parsed.status,
             filesChanged: files,
             changedFiles: files,
@@ -190,6 +191,7 @@ export function sanitizeSpecialistHandoff(rawText: string, agentName?: string): 
         const parsed = JSON.parse(jsonMatch[1]);
         if (parsed.verdict) {
           return `\`\`\`json\n${JSON.stringify({
+            ...parsed,
             verdict: parsed.verdict,
             scopeCompliance: parsed.scopeCompliance || "PASS",
             acceptanceCriteriaResults: parsed.acceptanceCriteriaResults || parsed.criteriaResults || parsed.criteria || [],
@@ -208,6 +210,7 @@ export function sanitizeSpecialistHandoff(rawText: string, agentName?: string): 
         if (parsed.verdict || parsed.assessment) {
           const verdict = parsed.assessment || parsed.verdict;
           return `\`\`\`json\n${JSON.stringify({
+            ...parsed,
             assessment: verdict,
             verdict,
             scopeCompliance: parsed.scopeCompliance || parsed.scopeAudit || "PASS",
@@ -228,6 +231,7 @@ export function sanitizeSpecialistHandoff(rawText: string, agentName?: string): 
         const parsed = JSON.parse(jsonMatch[1]);
         if (parsed.status) {
           return `\`\`\`json\n${JSON.stringify({
+            ...parsed,
             status: parsed.status,
             rootCause: parsed.rootCause || "",
             changes: parsed.changes || [],
@@ -494,7 +498,33 @@ export const ArchitectPolicy: StagePolicy = {
   stage: "ARCHITECTING",
   agentAliases: ["prsquad-architect", "gated-change-architect", "architect"],
 
-  checkPrerequisites(_ctx: StageContext): PrerequisiteResult {
+  checkPrerequisites(ctx: StageContext): PrerequisiteResult {
+    if (ctx.state.issueValidation === "FAIL" || ctx.state.intakeEligibility === "BLOCKED") {
+      return {
+        allowed: false,
+        reason: `DETERMINISTIC_POLICY_BLOCK: Architect agent cannot be invoked because issue validation failed (${ctx.state.pauseReason || "Issue is closed or invalid"}). Execution halted fail-closed.`,
+        denialCode: 1,
+      };
+    }
+
+    const dashData = loadDashboardState(ctx.repoRoot);
+    const intakeStatus = ctx.state.phases?.intake?.status || dashData?.phases?.intake?.status || "";
+    const phase = String(ctx.state.phase || "").toUpperCase();
+    const isIntakeReady =
+      intakeStatus === "READY" ||
+      phase === "ARCHITECTING" ||
+      phase === "PLAN_READY" ||
+      phase === "AWAITING_SCOPE_APPROVAL" ||
+      phase === "DEVELOPING";
+
+    if (!isIntakeReady) {
+      return {
+        allowed: false,
+        reason: `BLOCKED BY POLICY: Architect agent cannot be invoked before Intake triage has completed with status 'READY' (current phase: '${phase || "NONE"}', intake: '${intakeStatus || "NOT RECORDED"}').`,
+        denialCode: 1,
+      };
+    }
+
     return { allowed: true };
   },
 

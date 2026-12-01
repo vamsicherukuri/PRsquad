@@ -10,43 +10,63 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fetchIssueDeterministic } from "../../src/guardrails/ingestIssue.js";
 import {
+  findGatedChangeDir,
   getRepoRoot,
+  loadState,
+  normalizeOsPath,
   requireRepoIdentity,
+  saveState,
+  STATE_FILE,
 } from "../../src/guardrails/stateStore.js";
 import { StateController } from "../../src/guardrails/stateController.js";
-import type { HookInput } from "../../src/guardrails/types.js";
+import type { HookInput, WorkflowState } from "../../src/guardrails/types.js";
 export async function runSessionStart(input: HookInput = {}): Promise<void> {
-  const effectiveCwd = input.cwd || process.cwd();
+  const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
   const repoRoot = getRepoRoot(effectiveCwd);
   const sessionId = input.sessionId || "";
   const initialPrompt = input.initialPrompt || (input as any).prompt || "";
   const source = input.source || "new";
 
+  // Parse native Copilot App <copilot_issue_context> XML metadata early
+  const xmlIssueMatch = initialPrompt.match(/issue_number:\s*(\d+)/i);
+  const xmlRepoMatch = initialPrompt.match(/issue_repo_full_name:\s*([^\s\n\r]+)/i);
+
   // 1. Resolve repo identity fail-closed
   let remoteInfo: { owner: string; repo: string };
   try {
-    remoteInfo = requireRepoIdentity(effectiveCwd);
+    remoteInfo = requireRepoIdentity(repoRoot);
   } catch (err: any) {
-    const reason = `FAIL_CLOSED: Git repository identity verification failed: ${err?.message || err}`;
-    const output = {
-      decision: "deny",
-      permissionDecision: "deny",
-      permissionDecisionReason: reason,
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
+    if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
+      const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
+      remoteInfo = { owner: extOwner, repo: extRepo };
+    } else {
+      const reason = `FAIL_CLOSED: Git repository identity verification failed: ${err?.message || err}`;
+      const output = {
+        decision: "deny",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+        hookSpecificOutput: {
+          hookEventName: "SessionStart",
+          additionalContext: reason,
+        },
         additionalContext: reason,
-      },
-      additionalContext: reason,
-    };
-    process.stdout.write(JSON.stringify(output) + "\n");
-    return;
+      };
+      process.stdout.write(JSON.stringify(output) + "\n");
+      return;
+    }
   }
 
-  // 2. Load or create workflow state
-  const state = StateController.loadOrCreateState(repoRoot, sessionId);
+  // 2. Read existing workflow state read-only (do not create/mutate state.json before verifying issue is OPEN)
+  const gatedDir = findGatedChangeDir(repoRoot);
+  const hasExistingState = existsSync(join(gatedDir, STATE_FILE));
+  const state: WorkflowState | undefined = hasExistingState ? loadState(repoRoot) : undefined;
 
   // 3. Check session resume & advanced phase protection
-  if (source === "resume" || (state.phase && StateController.isAdvancedPhase(state.phase))) {
+  if (state && (source === "resume" || (state.phase && StateController.isAdvancedPhase(state.phase)))) {
+    if (sessionId && state.sessionId !== sessionId) {
+      state.sessionId = sessionId;
+      saveState(state, repoRoot);
+    }
     const resumeContext = [
       `[PRSQUAD SESSION RESUMED]`,
       `Active Phase: ${state.phase}`,
@@ -70,9 +90,6 @@ export async function runSessionStart(input: HookInput = {}): Promise<void> {
 
   // 4. Extract issue number explicitly in sessionStart.ts
   // 4A. Native Copilot App <copilot_issue_context> XML block parsing
-  const xmlIssueMatch = initialPrompt.match(/issue_number:\s*(\d+)/i);
-  const xmlRepoMatch = initialPrompt.match(/issue_repo_full_name:\s*([^\s\n\r]+)/i);
-
   let issueNum: number | null = xmlIssueMatch ? parseInt(xmlIssueMatch[1], 10) : null;
   if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
     const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
@@ -167,29 +184,20 @@ export async function runSessionStart(input: HookInput = {}): Promise<void> {
     return;
   }
 
-  // 6. Validate issue is OPEN (block CLOSED issues)
+  // 6. Validate issue is OPEN (stop immediately for CLOSED issues without polluting state.json or audit.jsonl)
   if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
-    const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} is ${issueData.state.toUpperCase()} on GitHub. Gated Change workflows can only be initiated on OPEN issues. Pipeline halted.`;
-    StateController.recordIssueValidation(
-      repoRoot,
-      {
-        validation: "FAIL",
-        issue: issueData,
-        intake: "BLOCKED",
-        reason,
-      },
-      sessionId
-    );
+    const issueState = issueData.state.toUpperCase();
+    const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} is ${issueState} on GitHub. PRSquad workflows can only be initiated on OPEN issues. Report to the user that execution is blocked because the issue is closed and stop immediately without invoking any subagents.`;
 
     const closedEnvelope = {
       runId: sessionId,
       issue: {
         repository: `${issueData.owner}/${issueData.repo}`,
         number: issueData.number,
-        state: issueData.state.toUpperCase(),
+        state: issueState,
       },
-      validation: "FAIL",
-      intake: "BLOCKED",
+      blocked: true,
+      action: "STOP_AND_REPORT_BLOCKED",
       reason,
     };
     const additionalContext = JSON.stringify(closedEnvelope, null, 2);

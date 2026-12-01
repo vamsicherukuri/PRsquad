@@ -180,11 +180,21 @@ var STATE_FILE = "state.json";
 var LOCK_FILE = "approval.lock";
 var AUDIT_FILE = "audit.jsonl";
 var cachedRepoRoot = null;
+function normalizeOsPath(inputPath) {
+  if (!inputPath) return inputPath;
+  if (inputPath.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + inputPath.slice(8);
+  }
+  if (inputPath.startsWith("\\\\?\\")) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
 function getRepoRoot(preferredDir) {
-  let startDir = preferredDir || process.cwd();
+  let startDir = normalizeOsPath(preferredDir || process.cwd());
   try {
     if (existsSync2(startDir)) {
-      startDir = realpathSync.native(startDir);
+      startDir = normalizeOsPath(realpathSync.native(startDir));
     }
   } catch {
   }
@@ -194,7 +204,7 @@ function getRepoRoot(preferredDir) {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     });
-    return stdout.trim().replace(/\\/g, "/");
+    return normalizeOsPath(stdout.trim()).replace(/\\/g, "/");
   } catch {
     if (cachedRepoRoot && !preferredDir) return cachedRepoRoot;
     const fallback = startDir.replace(/\\/g, "/");
@@ -203,9 +213,10 @@ function getRepoRoot(preferredDir) {
   }
 }
 function getRepoOwnerAndName(rootDir = getRepoRoot()) {
+  const safeRootDir = normalizeOsPath(rootDir);
   try {
     const remoteUrl = execSync2("git remote get-url origin", {
-      cwd: rootDir,
+      cwd: safeRootDir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     }).trim();
@@ -1461,7 +1472,7 @@ async function main() {
   const toolArgs = input.toolArgs || firstTool?.args || {};
   const targetAgent = toolArgs.agent_type || toolArgs.name || toolArgs.agent || input.agent;
   if (isAgentMatch(targetAgent, "gated-change-intake")) {
-    const effectiveCwd = input.cwd || process.cwd();
+    const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
     const repoRoot = getRepoRoot(effectiveCwd);
     const state = loadState(repoRoot);
     const prompt = toolArgs.prompt || input.toolArgs?.prompt || "";
@@ -1492,8 +1503,7 @@ async function main() {
     try {
       const issueData = fetchIssueDeterministic(owner, repo, issueNum, repoRoot);
       if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
-        const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueData.state} on GitHub. Gated Change workflows can only be initiated on OPEN issues. Pipeline halted.`;
-        StateController.pauseWorkflow(repoRoot, reason, issueData.number, input.sessionId || state.sessionId);
+        const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueData.state} on GitHub. PRSquad workflows can only be initiated on OPEN issues. Report to the user that execution is blocked because the issue is closed and stop immediately.`;
         const output2 = {
           decision: "deny",
           permissionDecision: "deny",

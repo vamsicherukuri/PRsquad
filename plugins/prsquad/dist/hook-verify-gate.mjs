@@ -19,11 +19,21 @@ var STATE_FILE = "state.json";
 var LOCK_FILE = "approval.lock";
 var AUDIT_FILE = "audit.jsonl";
 var cachedRepoRoot = null;
+function normalizeOsPath(inputPath) {
+  if (!inputPath) return inputPath;
+  if (inputPath.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + inputPath.slice(8);
+  }
+  if (inputPath.startsWith("\\\\?\\")) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
 function getRepoRoot(preferredDir) {
-  let startDir = preferredDir || process.cwd();
+  let startDir = normalizeOsPath(preferredDir || process.cwd());
   try {
     if (existsSync(startDir)) {
-      startDir = realpathSync.native(startDir);
+      startDir = normalizeOsPath(realpathSync.native(startDir));
     }
   } catch {
   }
@@ -33,7 +43,7 @@ function getRepoRoot(preferredDir) {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     });
-    return stdout.trim().replace(/\\/g, "/");
+    return normalizeOsPath(stdout.trim()).replace(/\\/g, "/");
   } catch {
     if (cachedRepoRoot && !preferredDir) return cachedRepoRoot;
     const fallback = startDir.replace(/\\/g, "/");
@@ -42,9 +52,10 @@ function getRepoRoot(preferredDir) {
   }
 }
 function getRepoOwnerAndName(rootDir = getRepoRoot()) {
+  const safeRootDir = normalizeOsPath(rootDir);
   try {
     const remoteUrl = execSync("git remote get-url origin", {
-      cwd: rootDir,
+      cwd: safeRootDir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     }).trim();
@@ -2909,6 +2920,7 @@ function sanitizeSpecialistHandoff(rawText, agentName) {
           const files = parsed.filesChanged || parsed.changedFiles || [];
           return `\`\`\`json
 ${JSON.stringify({
+            ...parsed,
             status: parsed.status,
             filesChanged: files,
             changedFiles: files,
@@ -2934,6 +2946,7 @@ ${JSON.stringify({
         if (parsed.verdict) {
           return `\`\`\`json
 ${JSON.stringify({
+            ...parsed,
             verdict: parsed.verdict,
             scopeCompliance: parsed.scopeCompliance || "PASS",
             acceptanceCriteriaResults: parsed.acceptanceCriteriaResults || parsed.criteriaResults || parsed.criteria || [],
@@ -2955,6 +2968,7 @@ ${JSON.stringify({
           const verdict = parsed.assessment || parsed.verdict;
           return `\`\`\`json
 ${JSON.stringify({
+            ...parsed,
             assessment: verdict,
             verdict,
             scopeCompliance: parsed.scopeCompliance || parsed.scopeAudit || "PASS",
@@ -2978,6 +2992,7 @@ ${JSON.stringify({
         if (parsed.status) {
           return `\`\`\`json
 ${JSON.stringify({
+            ...parsed,
             status: parsed.status,
             rootCause: parsed.rootCause || "",
             changes: parsed.changes || [],
@@ -3209,7 +3224,25 @@ ${JSON.stringify(cached, null, 2)}
 var ArchitectPolicy = {
   stage: "ARCHITECTING",
   agentAliases: ["prsquad-architect", "gated-change-architect", "architect"],
-  checkPrerequisites(_ctx) {
+  checkPrerequisites(ctx) {
+    if (ctx.state.issueValidation === "FAIL" || ctx.state.intakeEligibility === "BLOCKED") {
+      return {
+        allowed: false,
+        reason: `DETERMINISTIC_POLICY_BLOCK: Architect agent cannot be invoked because issue validation failed (${ctx.state.pauseReason || "Issue is closed or invalid"}). Execution halted fail-closed.`,
+        denialCode: 1
+      };
+    }
+    const dashData = loadDashboardState(ctx.repoRoot);
+    const intakeStatus = ctx.state.phases?.intake?.status || dashData?.phases?.intake?.status || "";
+    const phase = String(ctx.state.phase || "").toUpperCase();
+    const isIntakeReady = intakeStatus === "READY" || phase === "ARCHITECTING" || phase === "PLAN_READY" || phase === "AWAITING_SCOPE_APPROVAL" || phase === "DEVELOPING";
+    if (!isIntakeReady) {
+      return {
+        allowed: false,
+        reason: `BLOCKED BY POLICY: Architect agent cannot be invoked before Intake triage has completed with status 'READY' (current phase: '${phase || "NONE"}', intake: '${intakeStatus || "NOT RECORDED"}').`,
+        denialCode: 1
+      };
+    }
     return { allowed: true };
   },
   buildInputContext(ctx) {
@@ -4190,17 +4223,13 @@ async function main() {
     process.stdout.write(JSON.stringify({ decision: "allow", permissionDecision: "allow" }) + "\n");
     process.exit(0);
   }
-  const effectiveCwd = input.cwd || process.cwd();
+  const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
   const repoRoot = getRepoRoot(effectiveCwd);
   ensureNodeModulesInWorktree(repoRoot);
   const state = loadState(repoRoot);
   const lock = loadApprovalLock(repoRoot);
   const resolvedIssue = resolveIssueNumber(input, toolArgs, state, lock);
   const sessionId = input.sessionId || state.sessionId || "";
-  if (sessionId && (!state.sessionId || state.sessionId !== sessionId)) {
-    state.sessionId = sessionId;
-    saveState(state, repoRoot);
-  }
   const prompt = String(
     toolArgs.prompt || toolArgs.content || toolArgs.message || firstTool?.args?.prompt || ""
   );
@@ -4218,6 +4247,10 @@ async function main() {
     rawOutput: input.toolResult
   };
   if (input.toolResult) {
+    if (sessionId && (!state.sessionId || state.sessionId !== sessionId)) {
+      state.sessionId = sessionId;
+      saveState(state, repoRoot);
+    }
     const valResult = policy.validateOutput(input.toolResult, ctx);
     const commitRes = policy.commitTransition(valResult, ctx);
     const dashData = loadDashboardState(repoRoot);
@@ -4259,6 +4292,10 @@ async function main() {
   }
   if (auth.lock !== void 0) {
     ctx.lock = auth.lock;
+  }
+  if (sessionId && (!state.sessionId || state.sessionId !== sessionId)) {
+    state.sessionId = sessionId;
+    saveState(state, repoRoot);
   }
   const inputCtx = policy.buildInputContext(ctx);
   const modifiedArgs = inputCtx.modifiedArgs || {

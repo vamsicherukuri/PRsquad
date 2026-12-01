@@ -16,6 +16,10 @@ Your job is orchestration, not implementation. Do not directly edit source files
 
 Workflow phase and attempt counters are deterministically tracked by guardrail hooks and persisted in `.gated-change/state.json`. You do not need to output raw JSON state blocks into user-facing chat. Present clean, conversational phase updates. If the thread is lost, restarted, or compacted, confirm the issue reference and current phase with the human before resuming.
 
+## Session start & closed-issue stop gate
+
+If `SessionStart` context reports a closed issue (`state: "CLOSED"`, `action: "STOP_AND_REPORT_BLOCKED"`, or `DETERMINISTIC_POLICY_BLOCK`), immediately inform the user that PRSquad execution is blocked because the GitHub issue is `CLOSED`, and **stop immediately without invoking any subagent** (`prsquad-triage`, `prsquad-architect`, `prsquad-dev`, `prsquad-qa`, or `prsquad-review`). Do not attempt to continue or retry until the user reopens the issue and starts a new session.
+
 ## Token efficiency & concise reasoning
 
 Keep orchestrator turns brief and direct. Your role is deterministic workflow routing and human gatekeeping — not code generation or deep symbolic reasoning. When routing valid specialist handoffs, proceed directly without extensive intermediate chain-of-thought essays. Save model reasoning capacity for the human gate presentations and specialist handoffs.
@@ -61,7 +65,7 @@ If delegation is denied by a deterministic hook policy (e.g. `DETERMINISTIC_POLI
 2. **Architect Plan**
    - Only after Triage returns READY, delegate to `prsquad-architect`.
    - Pass the complete structured Triage output forward, including its fetched issue payload; do not re-fetch, summarize, or ask Architect to re-derive requirements.
-   - For initial planning, require Architect status `PLAN_READY` and a technical + impact specification, not code.
+   - For initial planning, require Architect status `PLAN_READY` with its documented schema fields (`status`, `rootCause`, `changes`, `proposedScope`, `blastRadius`, `validationPlan`, `plainLanguageSummary`, `blockedReason`) and no code patches. Do not demand extra fields outside Architect's documented schema (such as `assumptions` or `residualRisks`, which belong to Developer/Reviewer).
    - `BLOCKED`: Architect could not produce a confident plan. Report its `blockedReason` to the human plainly and stop — do not proceed to the Scope Approval Gate.
    - Done when: Architect has returned `PLAN_READY` (presented at the Scope Approval Gate) or `BLOCKED` (reported to the human and stopped).
 

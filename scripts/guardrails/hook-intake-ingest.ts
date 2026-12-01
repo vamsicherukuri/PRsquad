@@ -7,7 +7,7 @@
 
 import { readFileSync } from "node:fs";
 import { fetchIssueDeterministic, formatIntakePayload } from "../../src/guardrails/ingestIssue.js";
-import { loadState, saveState, appendAuditLog, isAgentMatch, getRepoOwnerAndName, getRepoRoot } from "../../src/guardrails/stateStore.js";
+import { loadState, saveState, appendAuditLog, isAgentMatch, getRepoOwnerAndName, getRepoRoot, normalizeOsPath } from "../../src/guardrails/stateStore.js";
 import { StateController } from "../../src/guardrails/stateController.js";
 import { syncWorkflowDashboard } from "../../src/guardrails/issueDashboard.js";
 import type { HookInput } from "../../src/guardrails/types.js";
@@ -37,7 +37,7 @@ async function main() {
 
   // Only intercept when invoking gated-change-intake (supports qualified names)
   if (isAgentMatch(targetAgent, "gated-change-intake")) {
-    const effectiveCwd = input.cwd || process.cwd();
+    const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
     const repoRoot = getRepoRoot(effectiveCwd);
     const state = loadState(repoRoot);
     const prompt = toolArgs.prompt || input.toolArgs?.prompt || "";
@@ -82,10 +82,9 @@ async function main() {
     try {
       const issueData = fetchIssueDeterministic(owner, repo, issueNum, repoRoot);
 
-      // Deterministic lifecycle guardrail: strictly require OPEN
+      // Deterministic lifecycle guardrail: strictly require OPEN (stop without writing PAUSED/BLOCKED state or audit)
       if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
-        const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueData.state} on GitHub. Gated Change workflows can only be initiated on OPEN issues. Pipeline halted.`;
-        StateController.pauseWorkflow(repoRoot, reason, issueData.number, input.sessionId || state.sessionId);
+        const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueData.state} on GitHub. PRSquad workflows can only be initiated on OPEN issues. Report to the user that execution is blocked because the issue is closed and stop immediately.`;
 
         const output = {
           decision: "deny",

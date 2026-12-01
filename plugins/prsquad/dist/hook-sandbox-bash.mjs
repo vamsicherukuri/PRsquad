@@ -16,11 +16,21 @@ var STATE_FILE = "state.json";
 var LOCK_FILE = "approval.lock";
 var AUDIT_FILE = "audit.jsonl";
 var cachedRepoRoot = null;
+function normalizeOsPath(inputPath) {
+  if (!inputPath) return inputPath;
+  if (inputPath.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + inputPath.slice(8);
+  }
+  if (inputPath.startsWith("\\\\?\\")) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
 function getRepoRoot(preferredDir) {
-  let startDir = preferredDir || process.cwd();
+  let startDir = normalizeOsPath(preferredDir || process.cwd());
   try {
     if (existsSync(startDir)) {
-      startDir = realpathSync.native(startDir);
+      startDir = normalizeOsPath(realpathSync.native(startDir));
     }
   } catch {
   }
@@ -30,7 +40,7 @@ function getRepoRoot(preferredDir) {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     });
-    return stdout.trim().replace(/\\/g, "/");
+    return normalizeOsPath(stdout.trim()).replace(/\\/g, "/");
   } catch {
     if (cachedRepoRoot && !preferredDir) return cachedRepoRoot;
     const fallback = startDir.replace(/\\/g, "/");

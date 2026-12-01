@@ -158,11 +158,21 @@ var STATE_FILE = "state.json";
 var LOCK_FILE = "approval.lock";
 var AUDIT_FILE = "audit.jsonl";
 var cachedRepoRoot = null;
+function normalizeOsPath(inputPath) {
+  if (!inputPath) return inputPath;
+  if (inputPath.startsWith("\\\\?\\UNC\\")) {
+    return "\\\\" + inputPath.slice(8);
+  }
+  if (inputPath.startsWith("\\\\?\\")) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
 function getRepoRoot(preferredDir) {
-  let startDir = preferredDir || process.cwd();
+  let startDir = normalizeOsPath(preferredDir || process.cwd());
   try {
     if (existsSync2(startDir)) {
-      startDir = realpathSync.native(startDir);
+      startDir = normalizeOsPath(realpathSync.native(startDir));
     }
   } catch {
   }
@@ -172,7 +182,7 @@ function getRepoRoot(preferredDir) {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     });
-    return stdout.trim().replace(/\\/g, "/");
+    return normalizeOsPath(stdout.trim()).replace(/\\/g, "/");
   } catch {
     if (cachedRepoRoot && !preferredDir) return cachedRepoRoot;
     const fallback = startDir.replace(/\\/g, "/");
@@ -181,9 +191,10 @@ function getRepoRoot(preferredDir) {
   }
 }
 function getRepoOwnerAndName(rootDir = getRepoRoot()) {
+  const safeRootDir = normalizeOsPath(rootDir);
   try {
     const remoteUrl = execSync2("git remote get-url origin", {
-      cwd: rootDir,
+      cwd: safeRootDir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
     }).trim();
@@ -1406,31 +1417,44 @@ var StateController = class _StateController {
 
 // scripts/guardrails/hook-session-start.ts
 async function runSessionStart(input = {}) {
-  const effectiveCwd = input.cwd || process.cwd();
+  const effectiveCwd = normalizeOsPath(input.cwd || process.cwd());
   const repoRoot = getRepoRoot(effectiveCwd);
   const sessionId = input.sessionId || "";
   const initialPrompt = input.initialPrompt || input.prompt || "";
   const source = input.source || "new";
+  const xmlIssueMatch = initialPrompt.match(/issue_number:\s*(\d+)/i);
+  const xmlRepoMatch = initialPrompt.match(/issue_repo_full_name:\s*([^\s\n\r]+)/i);
   let remoteInfo;
   try {
-    remoteInfo = requireRepoIdentity(effectiveCwd);
+    remoteInfo = requireRepoIdentity(repoRoot);
   } catch (err) {
-    const reason = `FAIL_CLOSED: Git repository identity verification failed: ${err?.message || err}`;
-    const output2 = {
-      decision: "deny",
-      permissionDecision: "deny",
-      permissionDecisionReason: reason,
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
+    if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
+      const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
+      remoteInfo = { owner: extOwner, repo: extRepo };
+    } else {
+      const reason = `FAIL_CLOSED: Git repository identity verification failed: ${err?.message || err}`;
+      const output2 = {
+        decision: "deny",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+        hookSpecificOutput: {
+          hookEventName: "SessionStart",
+          additionalContext: reason
+        },
         additionalContext: reason
-      },
-      additionalContext: reason
-    };
-    process.stdout.write(JSON.stringify(output2) + "\n");
-    return;
+      };
+      process.stdout.write(JSON.stringify(output2) + "\n");
+      return;
+    }
   }
-  const state = StateController.loadOrCreateState(repoRoot, sessionId);
-  if (source === "resume" || state.phase && StateController.isAdvancedPhase(state.phase)) {
+  const gatedDir = findGatedChangeDir(repoRoot);
+  const hasExistingState = existsSync5(join4(gatedDir, STATE_FILE));
+  const state = hasExistingState ? loadState(repoRoot) : void 0;
+  if (state && (source === "resume" || state.phase && StateController.isAdvancedPhase(state.phase))) {
+    if (sessionId && state.sessionId !== sessionId) {
+      state.sessionId = sessionId;
+      saveState(state, repoRoot);
+    }
     const resumeContext = [
       `[PRSQUAD SESSION RESUMED]`,
       `Active Phase: ${state.phase}`,
@@ -1450,8 +1474,6 @@ async function runSessionStart(input = {}) {
     process.stdout.write(JSON.stringify(output2) + "\n");
     return;
   }
-  const xmlIssueMatch = initialPrompt.match(/issue_number:\s*(\d+)/i);
-  const xmlRepoMatch = initialPrompt.match(/issue_repo_full_name:\s*([^\s\n\r]+)/i);
   let issueNum = xmlIssueMatch ? parseInt(xmlIssueMatch[1], 10) : null;
   if (xmlRepoMatch && xmlRepoMatch[1].includes("/")) {
     const [extOwner, extRepo] = xmlRepoMatch[1].split("/");
@@ -1538,26 +1560,17 @@ async function runSessionStart(input = {}) {
     return;
   }
   if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
-    const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} is ${issueData.state.toUpperCase()} on GitHub. Gated Change workflows can only be initiated on OPEN issues. Pipeline halted.`;
-    StateController.recordIssueValidation(
-      repoRoot,
-      {
-        validation: "FAIL",
-        issue: issueData,
-        intake: "BLOCKED",
-        reason
-      },
-      sessionId
-    );
+    const issueState = issueData.state.toUpperCase();
+    const reason = `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} is ${issueState} on GitHub. PRSquad workflows can only be initiated on OPEN issues. Report to the user that execution is blocked because the issue is closed and stop immediately without invoking any subagents.`;
     const closedEnvelope = {
       runId: sessionId,
       issue: {
         repository: `${issueData.owner}/${issueData.repo}`,
         number: issueData.number,
-        state: issueData.state.toUpperCase()
+        state: issueState
       },
-      validation: "FAIL",
-      intake: "BLOCKED",
+      blocked: true,
+      action: "STOP_AND_REPORT_BLOCKED",
       reason
     };
     const additionalContext2 = JSON.stringify(closedEnvelope, null, 2);

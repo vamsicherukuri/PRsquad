@@ -14,10 +14,11 @@ import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { getRepoRoot, loadState, saveState } from "../src/guardrails/stateStore.js";
+import { getRepoRoot, loadState, normalizeOsPath, saveState } from "../src/guardrails/stateStore.js";
 import { StateController, ALLOWED_TRANSITIONS } from "../src/guardrails/stateController.js";
 import { validateTriage } from "../src/guardrails/handoffValidator.js";
 import { loadDashboardState } from "../src/guardrails/issueDashboard.js";
+import { sanitizeSpecialistHandoff } from "../src/guardrails/stagePolicies.js";
 
 const REPO_ROOT = getRepoRoot();
 let passed = 0;
@@ -352,10 +353,15 @@ async function runSessionStartSuite() {
     }
 
     // -----------------------------------------------------------------------
-    // TEST 5: Closed Issue Policy Block
+    // TEST 5: Closed Issue Policy Block (Stops cleanly without state/audit writes)
     // -----------------------------------------------------------------------
-    console.log("\nTest 5: Closed Issue Policy Block (Fail-Closed)");
+    console.log("\nTest 5: Closed Issue Policy Block (Fail-Closed, Zero State/Audit Writes)");
     {
+      const stateFile = path.join(REPO_ROOT, ".gated-change", "state.json");
+      const auditFile = path.join(REPO_ROOT, ".gated-change", "audit.jsonl");
+      if (fs.existsSync(stateFile)) fs.unlinkSync(stateFile);
+      const auditBefore = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, "utf-8") : null;
+
       // Mock closed issue in cache to test fail-closed behavior
       const cachePath = path.join(REPO_ROOT, ".gated-change", "issue-cache.json");
       fs.writeFileSync(
@@ -371,9 +377,18 @@ async function runSessionStartSuite() {
         "utf-8"
       );
 
+      // Also exercise Windows extended-length \\?\ path normalization in sessionStart
+      const winExtendedCwd = process.platform === "win32"
+        ? `\\\\?\\${REPO_ROOT.replace(/\//g, "\\")}`
+        : REPO_ROOT;
+      assert(
+        normalizeOsPath(`\\\\?\\C:\\repo\\worktree`) === `C:\\repo\\worktree`,
+        "normalizeOsPath strips Windows \\\\?\\ extended-length prefix"
+      );
+
       const inputClosed = JSON.stringify({
         sessionId: "sess-closed",
-        cwd: REPO_ROOT,
+        cwd: winExtendedCwd,
         initialPrompt: "resolve issue #99",
         source: "new",
       });
@@ -392,9 +407,63 @@ async function runSessionStartSuite() {
         parsedClosed.permissionDecisionReason.includes("DETERMINISTIC_POLICY_BLOCK"),
         "Closed issue triggers DETERMINISTIC_POLICY_BLOCK"
       );
+      const closedEnvelope = JSON.parse(parsedClosed.additionalContext);
+      assert(
+        closedEnvelope.blocked === true && closedEnvelope.action === "STOP_AND_REPORT_BLOCKED",
+        "Closed issue envelope directs orchestrator to report blocked and stop immediately"
+      );
+      assert(
+        !fs.existsSync(stateFile),
+        "Closed issue does NOT create or write PAUSED/BLOCKED workflow state to state.json"
+      );
+      const auditAfter = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, "utf-8") : null;
+      assert(
+        auditAfter === auditBefore,
+        "Closed issue does NOT append noise entries to audit.jsonl"
+      );
 
-      const stateAfterClosed = loadState(REPO_ROOT);
-      assert(stateAfterClosed.phase === "PAUSED", "Workflow is set to PAUSED when issue is closed");
+      // Verify Architect subagent is also mechanically blocked if orchestrator attempts to proceed
+      const distVerifyPath = path.join(REPO_ROOT, "plugins", "prsquad", "dist", "hook-verify-gate.mjs");
+      let archExit = 0;
+      let archOut = "";
+      try {
+        execSync(`node "${distVerifyPath}"`, {
+          input: JSON.stringify({
+            sessionId: "sess-closed",
+            cwd: winExtendedCwd,
+            tool: "agent",
+            toolArgs: { name: "prsquad-architect", prompt: "Plan issue #99" },
+          }),
+          encoding: "utf-8",
+          cwd: REPO_ROOT,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } catch (err: any) {
+        archExit = err.status;
+        archOut = (err.stdout || err.stderr || "").toString();
+      }
+      assert(archExit === 1, "Architect invocation is mechanically blocked (exit 1) when intake never passed");
+      assert(archOut.includes("BLOCKED BY POLICY"), "Architect block reports deterministic policy denial");
+      assert(!fs.existsSync(stateFile), "Blocked Architect invocation does NOT create state.json");
+
+      // Verify sanitizeSpecialistHandoff preserves extra/optional fields on Architect output
+      const rawArch = JSON.stringify({
+        status: "PLAN_READY",
+        rootCause: "Missing badge",
+        changes: [{ file: "public/index.html", type: "MODIFY", reason: "Render badge" }],
+        proposedScope: "public/",
+        blastRadius: { risk: "Low", affectedOutsideScope: [] },
+        validationPlan: ["Run npm test"],
+        plainLanguageSummary: "Adds stock badge.",
+        blockedReason: null,
+        assumptions: ["API returns stock"],
+        residualRisks: ["Manual browser check needed"],
+      });
+      const sanitizedArch = sanitizeSpecialistHandoff(rawArch, "prsquad-architect");
+      assert(
+        sanitizedArch.includes("API returns stock") && sanitizedArch.includes("residualRisks"),
+        "sanitizeSpecialistHandoff preserves optional fields (assumptions, residualRisks) without stripping"
+      );
     }
 
     // -----------------------------------------------------------------------
