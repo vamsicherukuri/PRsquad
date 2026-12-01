@@ -116,7 +116,7 @@ async function runEdgeCases() {
         tool: "agent",
         toolArgs: { name: "gated-change-intake", prompt: "Target issue #3" },
       });
-      output = execSync("node plugins/prsquad/dist/hook-intake-ingest.mjs", {
+      output = execSync("node plugins/prsquad/dist/hook-verify-gate.mjs", {
         cwd: REPO_ROOT,
         input,
         encoding: "utf-8",
@@ -1086,22 +1086,38 @@ async function runEdgeCases() {
     assert(gateExitCode === 1, "Human gate hook strictly exits with code 1 (Fail-Closed) on malformed input");
     assert(gateReason.includes("SECURITY_GATE_FAILURE"), "Human gate denial cites SECURITY_GATE_FAILURE");
 
-    // 4. Issue Intake Hook Fail-Safe (Blocks unvalidated triage on crash/corrupted payload)
-    let intakeDenialReceived = false;
-    let intakeReason = "";
-    try {
-      const stdout = execSync("node plugins/prsquad/dist/hook-intake-ingest.mjs", {
+    // 4. Unified Stage Hook Intake Payload Injection (modifiedArgs.prompt carries PRE_FETCHED_ISSUE_PAYLOAD)
+    const intakeCachePath = path.join(REPO_ROOT, ".gated-change", "issue-cache.json");
+    fs.writeFileSync(
+      intakeCachePath,
+      JSON.stringify({
+        number: 77,
+        title: "Sample open issue",
+        body: "Repro steps and expected behavior",
+        author: "tester",
+        labels: [],
+        state: "OPEN",
+      }),
+      "utf-8"
+    );
+    const intakeOut = execSync("node plugins/prsquad/dist/hook-verify-gate.mjs", {
+      cwd: REPO_ROOT,
+      input: JSON.stringify({
+        tool: "agent",
+        toolArgs: { name: "prsquad-triage", prompt: "Triage issue #77" },
         cwd: REPO_ROOT,
-        input: malformedPayload,
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "ignore"],
-      });
-      const parsed = JSON.parse(stdout);
-      intakeDenialReceived = parsed.decision === "deny";
-      intakeReason = parsed.reason || "";
-    } catch {}
-    assert(intakeDenialReceived, "Issue intake hook fails safe (decision: 'deny') on malformed input");
-    assert(intakeReason.includes("INTAKE_VALIDATION_FAILURE"), "Intake hook denial cites INTAKE_VALIDATION_FAILURE");
+      }),
+      encoding: "utf-8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const parsedIntakeOut = JSON.parse(intakeOut);
+    assert(parsedIntakeOut.decision === "allow", "Unified hook allows OPEN issue triage");
+    assert(
+      typeof parsedIntakeOut.modifiedArgs?.prompt === "string" &&
+      parsedIntakeOut.modifiedArgs.prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD") &&
+      parsedIntakeOut.modifiedArgs.prompt.includes("Sample open issue"),
+      "Unified hook injects PRE_FETCHED_ISSUE_PAYLOAD directly into modifiedArgs.prompt for prsquad-triage"
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -1522,8 +1538,8 @@ async function runEdgeCases() {
     assert(renderedMd.includes("| **AC1** | AC1: Rounding precision is maintained | ✅ `PASS` | test/billing.test.ts:25 |"), "Passing criterion with result: 'PASS' renders with green checkmark and AC id");
     assert(renderedMd.includes("| **AC3** | AC3: Boundary conditions | ❌ `FAIL` | boundary failure |"), "Failing criterion with result: 'FAIL' renders with red X");
 
-    // Part 2: Hook intake ingest ignores 'in .gated-change/state.json'
-    const hookScript = path.join(REPO_ROOT, "plugins", "prsquad", "dist", "hook-intake-ingest.mjs");
+    // Part 2: Unified stage hook intake policy ignores 'in .gated-change/state.json'
+    const hookScript = path.join(REPO_ROOT, "plugins", "prsquad", "dist", "hook-verify-gate.mjs");
     const intakeInput = JSON.stringify({
       agent: "gated-change-intake",
       tool: "agent",

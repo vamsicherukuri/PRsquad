@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 // scripts/guardrails/hook-verify-gate.ts
-import { existsSync as existsSync9, readFileSync as readFileSync7, readdirSync as readdirSync4, statSync as statSync3 } from "node:fs";
-import { join as join8 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync8, readdirSync as readdirSync4, statSync as statSync3 } from "node:fs";
+import { join as join9 } from "node:path";
 import { homedir as homedir3 } from "node:os";
-import { execSync as execSync6 } from "node:child_process";
+import { execSync as execSync7 } from "node:child_process";
 
 // src/guardrails/stateStore.ts
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, realpathSync, symlinkSync, copyFileSync } from "node:fs";
@@ -1272,13 +1272,179 @@ function extractReviewerDetails(toolResultOrText) {
 }
 
 // src/guardrails/stagePolicies.ts
-import { existsSync as existsSync8, readFileSync as readFileSync6 } from "node:fs";
-import { join as join7 } from "node:path";
-import { execSync as execSync5, execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync9, mkdirSync as mkdirSync3, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join8 } from "node:path";
+import { execSync as execSync6, execFileSync as execFileSync3 } from "node:child_process";
+
+// src/guardrails/ingestIssue.ts
+import { execSync as execSync3, execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
+function fetchIssueDeterministic(owner, repo, issueNumber, rootDir = process.cwd(), includeComments = false, bypassCache = false) {
+  const cacheFile = join3(rootDir, ".gated-change", "issue-cache.json");
+  if (!bypassCache && existsSync3(cacheFile)) {
+    try {
+      const rawCache = readFileSync3(cacheFile, "utf-8");
+      const parsed = JSON.parse(rawCache);
+      const ownerMatches = !parsed.owner || !owner || String(parsed.owner).toLowerCase() === owner.toLowerCase();
+      const repoMatches = !parsed.repo || !repo || String(parsed.repo).toLowerCase() === repo.toLowerCase();
+      if ((parsed.number === issueNumber || parsed.id === issueNumber) && ownerMatches && repoMatches) {
+        return {
+          owner: parsed.owner || owner,
+          repo: parsed.repo || repo,
+          number: parsed.number ?? parsed.id ?? issueNumber,
+          title: parsed.title ?? "",
+          body: parsed.body ?? "",
+          author: parsed.author ?? "cached-author",
+          labels: parsed.labels ?? [],
+          comments: (parsed.comments ?? []).map((c) => ({
+            author: c.author ?? "commenter",
+            body: typeof c === "string" ? c : c.body ?? "",
+            createdAt: c.createdAt ?? (/* @__PURE__ */ new Date()).toISOString()
+          })),
+          state: (parsed.state ?? "OPEN").toUpperCase()
+        };
+      }
+    } catch {
+    }
+  }
+  try {
+    let stdout = "";
+    const fields = includeComments ? "number,title,body,comments,labels,author,state" : "number,title,body,labels,author,state";
+    let lastError = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        if (owner && repo) {
+          try {
+            stdout = execFileSync2(
+              "gh",
+              ["issue", "view", String(issueNumber), "--repo", `${owner}/${repo}`, "--json", fields],
+              {
+                cwd: rootDir,
+                encoding: "utf-8",
+                timeout: 1e4,
+                stdio: ["ignore", "pipe", "ignore"]
+              }
+            );
+          } catch (e) {
+            lastError = e;
+          }
+        }
+        if (!stdout.trim()) {
+          stdout = execFileSync2(
+            "gh",
+            ["issue", "view", String(issueNumber), "--json", fields],
+            {
+              cwd: rootDir,
+              encoding: "utf-8",
+              timeout: 1e4,
+              stdio: ["ignore", "pipe", "ignore"]
+            }
+          );
+        }
+        if (stdout.trim()) break;
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2) {
+          try {
+            execSync3('node -e "setTimeout(()=>{}, 300)"');
+          } catch {
+          }
+        }
+      }
+    }
+    if (!stdout.trim() && lastError) {
+      throw lastError;
+    }
+    const parsed = JSON.parse(stdout);
+    return {
+      owner,
+      repo,
+      number: parsed.number ?? issueNumber,
+      title: parsed.title ?? "",
+      body: parsed.body ?? "",
+      author: parsed.author?.login ?? "unknown",
+      labels: (parsed.labels ?? []).map((l) => l.name ?? l),
+      comments: (parsed.comments ?? []).filter((c) => {
+        const body = c.body || "";
+        if (body.includes("<!-- gated-change:workflow-dashboard -->")) return false;
+        if (body.includes("Gated Change Workflow Dashboard")) return false;
+        if (c.author?.login?.includes("[bot]")) return false;
+        return true;
+      }).map((c) => ({
+        author: c.author?.login ?? "unknown",
+        body: c.body ?? "",
+        createdAt: c.createdAt ?? ""
+      })),
+      state: (parsed.state ?? "OPEN").toUpperCase()
+    };
+  } catch {
+    const allowFixtures = process.env.NODE_ENV === "test" || process.env.PRSQUAD_ALLOW_FIXTURES === "true" || process.env.PRSQUAD_ALLOW_FIXTURES === "1";
+    if (allowFixtures) {
+      const candidates = [
+        join3(rootDir, "examples", `sample-issue-${issueNumber}.json`),
+        join3(rootDir, "examples", "sample-issue-ready.json"),
+        join3(rootDir, "examples", "sample-issue-vague.json")
+      ];
+      for (const candidate of candidates) {
+        if (existsSync3(candidate)) {
+          try {
+            const raw = readFileSync3(candidate, "utf-8");
+            const parsed = JSON.parse(raw);
+            if (parsed.id === issueNumber || parsed.number === issueNumber || candidate.endsWith("-ready.json")) {
+              return {
+                owner: owner || "local",
+                repo: repo || "sample-repo",
+                number: parsed.id ?? parsed.number ?? issueNumber,
+                title: parsed.title ?? "",
+                body: parsed.body ?? "",
+                author: "fixture-author",
+                labels: parsed.labels ?? [],
+                comments: (parsed.comments ?? []).map((c) => ({
+                  author: c.author ?? "commenter",
+                  body: c.body ?? (typeof c === "string" ? c : ""),
+                  createdAt: (/* @__PURE__ */ new Date()).toISOString()
+                })),
+                state: (parsed.state ?? "OPEN").toUpperCase()
+              };
+            }
+          } catch {
+          }
+        }
+      }
+    }
+    throw new Error(
+      `Could not fetch issue #${issueNumber} from GitHub CLI ('gh'). Native issue ingestion failed and mock fixtures are disabled in production.`
+    );
+  }
+}
+function formatIntakePayload(issueData, round = 0) {
+  const relevantComments = round > 0 ? issueData.comments || [] : [];
+  return JSON.stringify(
+    {
+      source: "DETERMINISTIC_HOOK_INGESTION",
+      clarificationRound: round,
+      issue: {
+        owner: issueData.owner,
+        repo: issueData.repo,
+        number: issueData.number,
+        title: issueData.title,
+        body: issueData.body,
+        author: issueData.author,
+        labels: issueData.labels,
+        comments: relevantComments,
+        state: issueData.state
+      },
+      instructions: "Evaluate this pre-fetched issue against the Definition of Ready (Reproduction/Expected vs Actual, Acceptance Criteria, Declared Scope). Output your structured triage verdict."
+    },
+    null,
+    2
+  );
+}
 
 // src/guardrails/stateController.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync2 } from "node:fs";
-import { execSync as execSync3 } from "node:child_process";
+import { existsSync as existsSync4, mkdirSync as mkdirSync2 } from "node:fs";
+import { execSync as execSync4 } from "node:child_process";
 var ALLOWED_TRANSITIONS = [
   { from: "INITIAL", event: "INGEST_OPEN", to: "INTAKE_TRIAGE" },
   { from: "INTAKE_TRIAGE", event: "READY", to: "ARCHITECTING" },
@@ -1360,7 +1526,7 @@ var StateController = class _StateController {
       return parseInt(rootMatch[1], 10);
     }
     try {
-      const branch = execSync3("git rev-parse --abbrev-ref HEAD", {
+      const branch = execSync4("git rev-parse --abbrev-ref HEAD", {
         cwd,
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"]
@@ -1382,7 +1548,7 @@ var StateController = class _StateController {
    */
   static loadOrCreateState(rootDir = getRepoRoot(), sessionId) {
     const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync3(gatedDir)) {
+    if (!existsSync4(gatedDir)) {
       mkdirSync2(gatedDir, { recursive: true });
     }
     const state = loadState(rootDir);
@@ -1406,7 +1572,7 @@ var StateController = class _StateController {
    */
   static recordIssueValidation(rootDir, record, sessionId) {
     const gatedDir = findGatedChangeDir(rootDir);
-    if (!existsSync3(gatedDir)) {
+    if (!existsSync4(gatedDir)) {
       mkdirSync2(gatedDir, { recursive: true });
     }
     const state = loadState(rootDir);
@@ -1677,8 +1843,8 @@ var StateController = class _StateController {
 
 // src/guardrails/symbolSweep.ts
 import { createRequire as createRequire2 } from "node:module";
-import { existsSync as existsSync4, readFileSync as readFileSync3, readdirSync, statSync } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync4, readdirSync, statSync } from "node:fs";
+import { join as join4 } from "node:path";
 var _cachedTs = void 0;
 function getTsCompiler() {
   if (_cachedTs !== void 0) return _cachedTs;
@@ -1691,9 +1857,9 @@ function getTsCompiler() {
   return _cachedTs;
 }
 function extractExportedSymbols(filePath, rootDir = process.cwd()) {
-  const full = join3(rootDir, filePath);
-  if (!existsSync4(full)) return [];
-  const content = readFileSync3(full, "utf-8");
+  const full = join4(rootDir, filePath);
+  if (!existsSync5(full)) return [];
+  const content = readFileSync4(full, "utf-8");
   const symbols = /* @__PURE__ */ new Set();
   const ts = getTsCompiler();
   if (ts) {
@@ -1807,7 +1973,7 @@ function getAllSourceFiles(dir, rootDir) {
   const entries = readdirSync(dir);
   for (const entry of entries) {
     if (ignoreDirs.has(entry)) continue;
-    const fullPath = join3(dir, entry);
+    const fullPath = join4(dir, entry);
     const stat = statSync(fullPath);
     if (stat.isDirectory()) {
       results.push(...getAllSourceFiles(fullPath, rootDir));
@@ -1848,8 +2014,8 @@ function runSymbolSweep(changedFiles, approvedScopePrefix, rootDir = process.cwd
   });
   const externalReferencesFound = [];
   for (const extFile of externalFiles) {
-    const full = join3(rootDir, extFile);
-    const content = readFileSync3(full, "utf-8");
+    const full = join4(rootDir, extFile);
+    const content = readFileSync4(full, "utf-8");
     const lines = content.split("\n");
     for (const sym of exportedSymbols) {
       if (sym === "default") continue;
@@ -1891,9 +2057,9 @@ function generateAstPreFetchMap(declaredScope, rootDir = process.cwd()) {
 `;
   const targetScopeFiles = [];
   for (const relFile of files) {
-    const full = join3(rootDir, relFile);
-    if (!existsSync4(full) || !statSync(full).isFile()) continue;
-    const content = readFileSync3(full, "utf-8");
+    const full = join4(rootDir, relFile);
+    if (!existsSync5(full) || !statSync(full).isFile()) continue;
+    const content = readFileSync4(full, "utf-8");
     const lines = content.split("\n");
     const fileSymbols = [];
     const lineExportRegex = /export\s+(?:default\s+)?(?:async\s+)?(function|class|const|let|var|type|interface|enum)\s+([A-Za-z0-9_$]+)/;
@@ -1932,9 +2098,9 @@ function generateAstPreFetchMap(declaredScope, rootDir = process.cwd()) {
       const symRegex = new RegExp(`\\b${s.name}\\b`);
       for (const otherFile of allFiles) {
         if (otherFile === t.file || files.includes(otherFile)) continue;
-        const fullOther = join3(rootDir, otherFile);
+        const fullOther = join4(rootDir, otherFile);
         try {
-          const c = readFileSync3(fullOther, "utf-8");
+          const c = readFileSync4(fullOther, "utf-8");
           if (symRegex.test(c)) {
             if (!importersMap.has(otherFile)) {
               importersMap.set(otherFile, /* @__PURE__ */ new Set());
@@ -1963,8 +2129,8 @@ function generateAstPreFetchMap(declaredScope, rootDir = process.cwd()) {
 }
 
 // src/guardrails/repoSkillResolver.ts
-import { existsSync as existsSync5, readFileSync as readFileSync4, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
-import { join as join4, relative as relative2 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync5, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
+import { join as join5, relative as relative2 } from "node:path";
 function parseFrontmatter(raw) {
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) {
@@ -2071,12 +2237,12 @@ function sliceCopilotInstructions(repoRoot, targetAgent) {
   if (isAgentMatch(targetAgent, "prsquad") || isAgentMatch(targetAgent, "prsquad-triage")) {
     return null;
   }
-  const instructionPath = join4(repoRoot, ".github", "copilot-instructions.md");
-  if (!existsSync5(instructionPath)) {
+  const instructionPath = join5(repoRoot, ".github", "copilot-instructions.md");
+  if (!existsSync6(instructionPath)) {
     return null;
   }
   try {
-    const raw = readFileSync4(instructionPath, "utf-8");
+    const raw = readFileSync5(instructionPath, "utf-8");
     if (!raw.trim()) return null;
     let matchedRoleKey = "prsquad-dev";
     if (isAgentMatch(targetAgent, "prsquad-architect")) matchedRoleKey = "prsquad-architect";
@@ -2125,12 +2291,12 @@ function sliceCopilotInstructions(repoRoot, targetAgent) {
   }
 }
 function scanSkillFiles(dir) {
-  if (!existsSync5(dir)) return [];
+  if (!existsSync6(dir)) return [];
   const results = [];
   try {
     const entries = readdirSync2(dir);
     for (const entry of entries) {
-      const fullPath = join4(dir, entry);
+      const fullPath = join5(dir, entry);
       const stat = statSync2(fullPath);
       if (stat.isDirectory()) {
         results.push(...scanSkillFiles(fullPath));
@@ -2148,11 +2314,11 @@ function resolveRepoSkills(repoRoot, targetAgent, approvedScope) {
   }
   const candidateDirs = [];
   if (approvedScope && approvedScope !== "NONE" && approvedScope.trim()) {
-    const scopeDir = join4(repoRoot, approvedScope.replace(/[\/\\]$/, ""));
-    candidateDirs.push({ path: join4(scopeDir, ".prsquad", "skills"), isProximity: true });
+    const scopeDir = join5(repoRoot, approvedScope.replace(/[\/\\]$/, ""));
+    candidateDirs.push({ path: join5(scopeDir, ".prsquad", "skills"), isProximity: true });
   }
-  candidateDirs.push({ path: join4(repoRoot, ".prsquad", "skills"), isProximity: false });
-  candidateDirs.push({ path: join4(repoRoot, ".github", "skills"), isProximity: false });
+  candidateDirs.push({ path: join5(repoRoot, ".prsquad", "skills"), isProximity: false });
+  candidateDirs.push({ path: join5(repoRoot, ".github", "skills"), isProximity: false });
   const resolved = [];
   const seenPaths = /* @__PURE__ */ new Set();
   for (const { path: dir, isProximity } of candidateDirs) {
@@ -2161,7 +2327,7 @@ function resolveRepoSkills(repoRoot, targetAgent, approvedScope) {
       if (seenPaths.has(file)) continue;
       seenPaths.add(file);
       try {
-        const raw = readFileSync4(file, "utf-8");
+        const raw = readFileSync5(file, "utf-8");
         const { data, content } = parseFrontmatter(raw);
         const targets = Array.isArray(data.targets) ? data.targets : [data.targets || "prsquad-dev", "prsquad-architect"];
         const roleMatches = targets.some((t) => isAgentMatch(targetAgent, t));
@@ -2208,17 +2374,17 @@ ${skill.content}`);
 }
 
 // src/guardrails/toolingBridge.ts
-import { existsSync as existsSync6, readFileSync as readFileSync5, readdirSync as readdirSync3 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync6, readdirSync as readdirSync3 } from "node:fs";
+import { join as join6 } from "node:path";
 function detectRepoStack(rootDir = getRepoRoot()) {
   const explicitPaths = [
-    join5(rootDir, ".prsquad", "config.json"),
-    join5(rootDir, ".prsquad.json")
+    join6(rootDir, ".prsquad", "config.json"),
+    join6(rootDir, ".prsquad.json")
   ];
   for (const configPath of explicitPaths) {
-    if (existsSync6(configPath)) {
+    if (existsSync7(configPath)) {
       try {
-        const raw = readFileSync5(configPath, "utf-8");
+        const raw = readFileSync6(configPath, "utf-8");
         const parsed = JSON.parse(raw);
         if (parsed.tooling && parsed.tooling.testCommand) {
           return {
@@ -2234,7 +2400,7 @@ function detectRepoStack(rootDir = getRepoRoot()) {
       }
     }
   }
-  if (existsSync6(join5(rootDir, "pom.xml"))) {
+  if (existsSync7(join6(rootDir, "pom.xml"))) {
     return {
       stack: "maven",
       testCommand: "mvn test",
@@ -2244,8 +2410,8 @@ function detectRepoStack(rootDir = getRepoRoot()) {
       isExplicitConfig: false
     };
   }
-  if (existsSync6(join5(rootDir, "build.gradle")) || existsSync6(join5(rootDir, "build.gradle.kts"))) {
-    const gradleCmd = existsSync6(join5(rootDir, "gradlew")) ? "./gradlew" : "gradle";
+  if (existsSync7(join6(rootDir, "build.gradle")) || existsSync7(join6(rootDir, "build.gradle.kts"))) {
+    const gradleCmd = existsSync7(join6(rootDir, "gradlew")) ? "./gradlew" : "gradle";
     return {
       stack: "gradle",
       testCommand: `${gradleCmd} test`,
@@ -2255,11 +2421,11 @@ function detectRepoStack(rootDir = getRepoRoot()) {
       isExplicitConfig: false
     };
   }
-  if (existsSync6(join5(rootDir, "package.json"))) {
+  if (existsSync7(join6(rootDir, "package.json"))) {
     let runner = "npm test";
-    if (existsSync6(join5(rootDir, "pnpm-lock.yaml"))) {
+    if (existsSync7(join6(rootDir, "pnpm-lock.yaml"))) {
       runner = "pnpm test";
-    } else if (existsSync6(join5(rootDir, "yarn.lock"))) {
+    } else if (existsSync7(join6(rootDir, "yarn.lock"))) {
       runner = "yarn test";
     }
     return {
@@ -2271,7 +2437,7 @@ function detectRepoStack(rootDir = getRepoRoot()) {
       isExplicitConfig: false
     };
   }
-  if (existsSync6(join5(rootDir, "pytest.ini")) || existsSync6(join5(rootDir, "pyproject.toml")) || existsSync6(join5(rootDir, "requirements.txt"))) {
+  if (existsSync7(join6(rootDir, "pytest.ini")) || existsSync7(join6(rootDir, "pyproject.toml")) || existsSync7(join6(rootDir, "requirements.txt"))) {
     return {
       stack: "pytest",
       testCommand: "pytest",
@@ -2280,7 +2446,7 @@ function detectRepoStack(rootDir = getRepoRoot()) {
       isExplicitConfig: false
     };
   }
-  if (existsSync6(join5(rootDir, "Cargo.toml"))) {
+  if (existsSync7(join6(rootDir, "Cargo.toml"))) {
     return {
       stack: "cargo",
       testCommand: "cargo test",
@@ -2290,7 +2456,7 @@ function detectRepoStack(rootDir = getRepoRoot()) {
       isExplicitConfig: false
     };
   }
-  if (existsSync6(join5(rootDir, "go.mod"))) {
+  if (existsSync7(join6(rootDir, "go.mod"))) {
     return {
       stack: "go",
       testCommand: "go test ./...",
@@ -2321,8 +2487,8 @@ function detectRepoStack(rootDir = getRepoRoot()) {
 }
 
 // src/guardrails/handoffValidator.ts
-import { existsSync as existsSync7 } from "node:fs";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync8 } from "node:fs";
+import { join as join7 } from "node:path";
 function failValidation(errors, rawJson) {
   return { valid: false, controlState: "HANDOFF_INVALID", errors, rawJson };
 }
@@ -2427,9 +2593,9 @@ function validateTriage(output, rootDir) {
   if (rootDir && status === "READY" && normalizedScope && !normalizedScope.toLowerCase().startsWith("functional:") && !normalizedScope.includes(";")) {
     const cleanPath = normalizedScope.replace(/^\.\//, "").replace(/\/+$/, "");
     if (cleanPath && !cleanPath.includes("*") && !cleanPath.includes(",")) {
-      if (!existsSync7(join6(rootDir, cleanPath))) {
+      if (!existsSync8(join7(rootDir, cleanPath))) {
         const topSegment = cleanPath.split("/")[0];
-        if (!existsSync7(join6(rootDir, topSegment))) {
+        if (!existsSync8(join7(rootDir, topSegment))) {
           errors.push(
             `Declared scope '${normalizedScope}' does not exist within repository '${rootDir}'`
           );
@@ -2701,7 +2867,7 @@ function validateReview(output) {
 
 // src/guardrails/scopeApprover.ts
 import { createHash } from "node:crypto";
-import { execSync as execSync4 } from "node:child_process";
+import { execSync as execSync5 } from "node:child_process";
 function canonicalJsonStringify(value) {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);
@@ -2774,7 +2940,7 @@ function approveScopeGate(options = {}) {
   let baseRef = options.baseRef;
   if (!baseRef) {
     try {
-      baseRef = execSync4("git rev-parse HEAD", {
+      baseRef = execSync5("git rev-parse HEAD", {
         cwd: repoRoot,
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"]
@@ -2856,7 +3022,7 @@ function approveScopeGate(options = {}) {
 function resolveBaseRef(rootDir, preferredRef) {
   if (preferredRef) {
     try {
-      return execFileSync2("git", ["rev-parse", "--verify", `${preferredRef}^{commit}`], {
+      return execFileSync3("git", ["rev-parse", "--verify", `${preferredRef}^{commit}`], {
         cwd: rootDir,
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"]
@@ -2866,7 +3032,7 @@ function resolveBaseRef(rootDir, preferredRef) {
   }
   for (const candidate of ["HEAD~1", "origin/master", "origin/main", "master", "main"]) {
     try {
-      return execFileSync2("git", ["rev-parse", "--verify", `${candidate}^{commit}`], {
+      return execFileSync3("git", ["rev-parse", "--verify", `${candidate}^{commit}`], {
         cwd: rootDir,
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"]
@@ -3057,14 +3223,14 @@ function buildDeveloperHandoffPayload(repoPath, stateObj, fallbackPrompt, issueN
   }
   if (!details.commitSha) {
     try {
-      details.commitSha = execSync5("git rev-parse HEAD", { cwd: repoPath, encoding: "utf-8" }).trim();
+      details.commitSha = execSync6("git rev-parse HEAD", { cwd: repoPath, encoding: "utf-8" }).trim();
     } catch {
       details.commitSha = "HEAD";
     }
   }
   if (!details.changedFiles || details.changedFiles.length === 0) {
     try {
-      const files = execSync5("git diff-tree --no-commit-id --name-only -r HEAD", { cwd: repoPath, encoding: "utf-8" }).trim().split("\n").filter(Boolean);
+      const files = execSync6("git diff-tree --no-commit-id --name-only -r HEAD", { cwd: repoPath, encoding: "utf-8" }).trim().split("\n").filter(Boolean);
       if (files.length > 0) details.changedFiles = files;
     } catch {
     }
@@ -3127,6 +3293,34 @@ function buildQAHandoffPayload(repoPath, stateObj, fallbackPrompt) {
     markdown: mdParts.join("\n")
   };
 }
+function resolveIntakeRepoIdentity(ctx) {
+  const isValidRepoPart = (s) => Boolean(s && !s.startsWith(".") && !/\.(json|js|ts|md|txt|ya?ml)$/i.test(s));
+  const remoteInfo = getRepoOwnerAndName(ctx.repoRoot);
+  let owner = (isValidRepoPart(remoteInfo.owner) ? remoteInfo.owner : "") || (isValidRepoPart(ctx.state.issue?.owner) ? ctx.state.issue.owner : "");
+  let repo = (isValidRepoPart(remoteInfo.repo) ? remoteInfo.repo : "") || (isValidRepoPart(ctx.state.issue?.repo) ? ctx.state.issue.repo : "");
+  const prompt = ctx.prompt || "";
+  const jsonOwner = prompt.match(/"owner"\s*:\s*"([^"]+)"/);
+  const jsonRepo = prompt.match(/"repo"\s*:\s*"([^"]+)"/);
+  if (jsonOwner && jsonRepo && isValidRepoPart(jsonOwner[1]) && isValidRepoPart(jsonRepo[1])) {
+    owner = jsonOwner[1];
+    repo = jsonRepo[1];
+  } else {
+    const explicitRepo = prompt.match(
+      /\b(?:repo(?:sitory)?(?:\s*name)?\s*[:=]\s*|\bfor\s+repo\s+)([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\b/i
+    );
+    if (explicitRepo && isValidRepoPart(explicitRepo[1]) && isValidRepoPart(explicitRepo[2])) {
+      owner = explicitRepo[1];
+      repo = explicitRepo[2];
+    }
+  }
+  return { owner, repo };
+}
+function resolveClarificationRound(ctx) {
+  const stateRound = ctx.state.intakeRound || 0;
+  const promptRoundMatch = (ctx.prompt || "").match(/clarification\s*round\s*[:=(]?\s*(\d+)/i);
+  const promptRound = promptRoundMatch ? parseInt(promptRoundMatch[1], 10) : 0;
+  return Math.max(stateRound, Number.isFinite(promptRound) ? promptRound : 0);
+}
 var IntakePolicy = {
   stage: "INTAKE",
   agentAliases: ["prsquad-triage", "prsquad-intake", "gated-change-intake", "intake", "triage"],
@@ -3137,31 +3331,106 @@ var IntakePolicy = {
         reason: `DETERMINISTIC_POLICY_BLOCK: Issue is blocked by policy (${ctx.state.pauseReason || "Validation failed"}). Execution halted fail-closed.`
       };
     }
+    const issueNum = ctx.resolvedIssue || ctx.state.issue?.number || 0;
+    if (issueNum > 0) {
+      const { owner, repo } = resolveIntakeRepoIdentity(ctx);
+      const round = resolveClarificationRound(ctx);
+      const refreshFromRemote = round > 0;
+      try {
+        const issueData = fetchIssueDeterministic(
+          owner,
+          repo,
+          issueNum,
+          ctx.repoRoot,
+          refreshFromRemote,
+          refreshFromRemote
+        );
+        if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
+          const issueState = issueData.state.toUpperCase();
+          return {
+            allowed: false,
+            decision: "deny",
+            denialCode: 0,
+            reason: `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueState} on GitHub. PRSquad workflows can only be initiated on OPEN issues. Report to the user that execution is blocked because the issue is closed and stop immediately.`
+          };
+        }
+        ctx.fetchedIssue = issueData;
+      } catch (err) {
+        ctx.intakeFetchError = err?.message || String(err);
+      }
+    }
     return { allowed: true };
   },
   buildInputContext(ctx) {
-    let addCtx = "";
-    const snap = ctx.state.issueSnapshot;
-    const candidates = [
-      snap && existsSync8(snap) ? snap : "",
-      snap ? join7(ctx.repoRoot, ".gated-change", snap) : "",
-      join7(ctx.repoRoot, ".gated-change", "issue-cache.json")
-    ].filter(Boolean);
-    const cachePath = candidates.find((p) => existsSync8(p));
-    if (cachePath) {
-      try {
-        const cached = JSON.parse(readFileSync6(cachePath, "utf-8"));
-        addCtx = `### \u{1F4CB} Authority Issue Specification (Cached Snapshot)
-\`\`\`json
-${JSON.stringify(cached, null, 2)}
-\`\`\`
-`;
-      } catch {
+    const round = resolveClarificationRound(ctx);
+    let issueData = ctx.fetchedIssue;
+    if (!issueData) {
+      const snap = ctx.state.issueSnapshot;
+      const candidates = [
+        snap && existsSync9(snap) ? snap : "",
+        snap ? join8(ctx.repoRoot, ".gated-change", snap) : "",
+        join8(ctx.repoRoot, ".gated-change", "issue-cache.json")
+      ].filter(Boolean);
+      const cachePath = candidates.find((p) => existsSync9(p));
+      if (cachePath) {
+        try {
+          const cached = JSON.parse(readFileSync7(cachePath, "utf-8"));
+          if (cached && typeof cached === "object") {
+            issueData = {
+              owner: cached.owner || ctx.state.issue?.owner || "",
+              repo: cached.repo || ctx.state.issue?.repo || "",
+              number: cached.number ?? cached.id ?? ctx.resolvedIssue ?? 0,
+              title: cached.title ?? "",
+              body: cached.body ?? "",
+              author: cached.author ?? "cached-author",
+              labels: cached.labels ?? [],
+              comments: cached.comments ?? [],
+              state: (cached.state ?? "OPEN").toUpperCase()
+            };
+          }
+        } catch {
+        }
       }
     }
-    return {
-      additionalContext: addCtx || void 0
-    };
+    if (issueData) {
+      if (round > 0) {
+        try {
+          const cacheDir = join8(ctx.repoRoot, ".gated-change");
+          if (!existsSync9(cacheDir)) mkdirSync3(cacheDir, { recursive: true });
+          writeFileSync3(
+            join8(cacheDir, "issue-cache.json"),
+            JSON.stringify(
+              { ...issueData, cachedAt: (/* @__PURE__ */ new Date()).toISOString(), source: `clarification-round-${round}` },
+              null,
+              2
+            ),
+            "utf-8"
+          );
+        } catch {
+        }
+      }
+      const payload = formatIntakePayload(issueData, round);
+      const prompt = ctx.prompt || "";
+      const enrichedPrompt = prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD") ? prompt : `${prompt}
+
+PRE_FETCHED_ISSUE_PAYLOAD:
+${payload}`;
+      return {
+        modifiedPrompt: enrichedPrompt,
+        modifiedArgs: {
+          ...ctx.toolArgs,
+          prompt: enrichedPrompt
+        },
+        additionalContext: `PRE_FETCHED_ISSUE_PAYLOAD:
+${payload}`
+      };
+    }
+    if (ctx.intakeFetchError) {
+      return {
+        additionalContext: `ISSUE_INGESTION_NOTICE: Could not pre-fetch issue #${ctx.resolvedIssue} via gh CLI: ${ctx.intakeFetchError}. Specialist should return FETCH_FAILED.`
+      };
+    }
+    return {};
   },
   validateOutput(rawOutput, ctx) {
     const triageVal = validateTriage(rawOutput, ctx.repoRoot);
@@ -3346,11 +3615,11 @@ var DeveloperPolicy = {
   checkPrerequisites(ctx) {
     let lock = ctx.lock;
     if (!lock) {
-      const lockFilePath = join7(ctx.repoRoot, ".gated-change", "approval.lock");
+      const lockFilePath = join8(ctx.repoRoot, ".gated-change", "approval.lock");
       let existingLockStatus = null;
-      if (existsSync8(lockFilePath)) {
+      if (existsSync9(lockFilePath)) {
         try {
-          const raw = JSON.parse(readFileSync6(lockFilePath, "utf-8"));
+          const raw = JSON.parse(readFileSync7(lockFilePath, "utf-8"));
           existingLockStatus = raw.status || null;
         } catch {
         }
@@ -3467,7 +3736,7 @@ var DeveloperPolicy = {
     let branchStatus = "unknown";
     let currentBranch = "main";
     try {
-      currentBranch = execSync5("git rev-parse --abbrev-ref HEAD", {
+      currentBranch = execSync6("git rev-parse --abbrev-ref HEAD", {
         cwd: ctx.repoRoot,
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"]
@@ -3479,15 +3748,15 @@ var DeveloperPolicy = {
     if (isBaseBranch && currentBranch !== branchName) {
       let branchExists = false;
       try {
-        execSync5(`git rev-parse --verify refs/heads/${branchName}`, { cwd: ctx.repoRoot, stdio: "ignore" });
+        execSync6(`git rev-parse --verify refs/heads/${branchName}`, { cwd: ctx.repoRoot, stdio: "ignore" });
         branchExists = true;
       } catch {
       }
       if (branchExists) {
-        execSync5(`git checkout ${branchName}`, { cwd: ctx.repoRoot, stdio: "ignore" });
+        execSync6(`git checkout ${branchName}`, { cwd: ctx.repoRoot, stdio: "ignore" });
         branchStatus = `switched_to_${branchName}`;
       } else {
-        execSync5(`git checkout -b ${branchName}`, { cwd: ctx.repoRoot, stdio: "ignore" });
+        execSync6(`git checkout -b ${branchName}`, { cwd: ctx.repoRoot, stdio: "ignore" });
         branchStatus = `created_and_switched_to_${branchName}`;
       }
     } else if (currentBranch === branchName) {
@@ -3602,10 +3871,10 @@ ${repoIntel}` : "");
     let devStatus = devVal.valid ? devVal.data.status : "HANDOFF_INVALID";
     if (!devVal.valid && ctx.repoRoot) {
       try {
-        const currentHead = execSync5("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        const currentHead = execSync6("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         const baseRef = resolveBaseRef(ctx.repoRoot, ctx.state.baseRef || ctx.lock?.baseRef);
         if (baseRef && currentHead && currentHead !== baseRef) {
-          const diffFiles = execSync5(`git diff --name-only ${baseRef} ${currentHead}`, { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\r?\n/).filter(Boolean);
+          const diffFiles = execSync6(`git diff --name-only ${baseRef} ${currentHead}`, { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\r?\n/).filter(Boolean);
           if (diffFiles.length > 0) {
             devStatus = "IMPLEMENTED";
             devVal = {
@@ -3634,11 +3903,11 @@ ${repoIntel}` : "");
     ctx.state.lastTransitionId = transitionId;
     if (valResult.valid && valResult.verdict === "IMPLEMENTED") {
       try {
-        const statusOut = execSync5("git status --porcelain", { cwd: ctx.repoRoot, encoding: "utf-8" }).trim();
+        const statusOut = execSync6("git status --porcelain", { cwd: ctx.repoRoot, encoding: "utf-8" }).trim();
         if (statusOut) {
-          execSync5("git add -u", { cwd: ctx.repoRoot, stdio: "ignore" });
+          execSync6("git add -u", { cwd: ctx.repoRoot, stdio: "ignore" });
           const commitMsg = `fix(issue-${ctx.resolvedIssue}): implement verified changes within approved scope`;
-          execSync5(`git commit -m "${commitMsg}"`, { cwd: ctx.repoRoot, stdio: "ignore" });
+          execSync6(`git commit -m "${commitMsg}"`, { cwd: ctx.repoRoot, stdio: "ignore" });
         }
       } catch {
       }
@@ -3690,11 +3959,11 @@ var QAPolicy = {
     }
     if (devPhaseStatus !== "IMPLEMENTED" && devPhaseStatus !== "BLOCKED" && devPhaseStatus !== "SCOPE_AMENDMENT_REQUIRED") {
       try {
-        const currentHead = execSync5("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        const currentHead = execSync6("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         const preferred = ctx.state.baseRef || ctx.lock?.baseRef || dashData?.phases?.scopeGate?.details?.baseRef;
         const baseRef = resolveBaseRef(ctx.repoRoot, preferred);
         if (baseRef && currentHead && currentHead !== baseRef) {
-          const diffFiles = execSync5(`git diff --name-only ${baseRef} ${currentHead}`, { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\r?\n/).filter(Boolean);
+          const diffFiles = execSync6(`git diff --name-only ${baseRef} ${currentHead}`, { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\r?\n/).filter(Boolean);
           if (diffFiles.length > 0) {
             devPhaseStatus = "IMPLEMENTED";
             ctx.state.phase = "IMPLEMENTED";
@@ -3734,7 +4003,7 @@ var QAPolicy = {
     try {
       const tooling2 = detectRepoStack(ctx.repoRoot);
       const testCmd = tooling2.testCommand;
-      const testStdout = execSync5(testCmd, {
+      const testStdout = execSync6(testCmd, {
         cwd: ctx.repoRoot,
         encoding: "utf-8",
         timeout: 25e3,
@@ -3825,7 +4094,7 @@ ${formatControlPlaneTelemetry(chatMeter, "Developer implementation complete. Inc
     ctx.state.lastTransitionId = transitionId;
     let currentHead = "";
     try {
-      currentHead = execSync5("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      currentHead = execSync6("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
     }
     let retryExhausted = false;
@@ -3919,16 +4188,16 @@ var ReviewerPolicy = {
       const base = ctx.state.baseRef || "HEAD~1";
       let diffOutput = "";
       try {
-        diffOutput = execSync5(`git diff ${base} HEAD`, { cwd: ctx.repoRoot, encoding: "utf-8" }).trim();
+        diffOutput = execSync6(`git diff ${base} HEAD`, { cwd: ctx.repoRoot, encoding: "utf-8" }).trim();
       } catch {
-        diffOutput = execSync5(`git diff HEAD~1 HEAD`, { cwd: ctx.repoRoot, encoding: "utf-8" }).trim();
+        diffOutput = execSync6(`git diff HEAD~1 HEAD`, { cwd: ctx.repoRoot, encoding: "utf-8" }).trim();
       }
       let changedFiles = [];
       try {
-        changedFiles = execSync5(`git diff --name-only ${base} HEAD`, { cwd: ctx.repoRoot, encoding: "utf-8" }).split("\n").map((l) => l.trim()).filter(Boolean);
+        changedFiles = execSync6(`git diff --name-only ${base} HEAD`, { cwd: ctx.repoRoot, encoding: "utf-8" }).split("\n").map((l) => l.trim()).filter(Boolean);
       } catch {
         try {
-          changedFiles = execSync5("git diff --name-only HEAD~1 HEAD", { cwd: ctx.repoRoot, encoding: "utf-8" }).split("\n").map((l) => l.trim()).filter(Boolean);
+          changedFiles = execSync6("git diff --name-only HEAD~1 HEAD", { cwd: ctx.repoRoot, encoding: "utf-8" }).split("\n").map((l) => l.trim()).filter(Boolean);
         } catch {
         }
       }
@@ -4003,7 +4272,7 @@ ${formatControlPlaneTelemetry(chatMeter, "QA verification complete and passed. I
     const revDetails = extractReviewerDetails(ctx.rawOutput || ctx.input.toolResult);
     let currentHead = "";
     try {
-      currentHead = execSync5("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      currentHead = execSync6("git rev-parse HEAD", { cwd: ctx.repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
     }
     const riskFlags = valResult.details?.riskFlags || revDetails.riskFlags || [];
@@ -4102,7 +4371,7 @@ function resolveIssueNumber(input, toolArgs, state, lock) {
   }
   try {
     const effectiveCwd = input.cwd || process.cwd();
-    const gitBranch = execSync6("git rev-parse --abbrev-ref HEAD", {
+    const gitBranch = execSync7("git rev-parse --abbrev-ref HEAD", {
       cwd: effectiveCwd,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"]
@@ -4114,9 +4383,9 @@ function resolveIssueNumber(input, toolArgs, state, lock) {
   try {
     const effectiveCwd = input.cwd || process.cwd();
     const repoRoot = getRepoRoot(effectiveCwd);
-    const cacheFile = join8(repoRoot, ".gated-change", "issue-cache.json");
-    if (existsSync9(cacheFile)) {
-      const parsed = JSON.parse(readFileSync7(cacheFile, "utf-8"));
+    const cacheFile = join9(repoRoot, ".gated-change", "issue-cache.json");
+    if (existsSync10(cacheFile)) {
+      const parsed = JSON.parse(readFileSync8(cacheFile, "utf-8"));
       if (parsed?.number && Number(parsed.number) > 0) {
         return Number(parsed.number);
       }
@@ -4133,29 +4402,29 @@ async function main() {
     if (!state2?.sessionId) {
       const home = homedir3();
       const candidates = [
-        join8(home, "factory/sample repos/copilot-worktrees/prsquad"),
-        join8(home, "Documents/prsquad"),
-        join8(home, "factory/sample repos/prsquad"),
-        join8(home, "factory/sample repos/copilot-worktrees/gated-fix-pipeline"),
-        join8(home, "Documents/gated-fix-pipeline"),
-        join8(home, "factory/sample repos/gated-fix-pipeline")
+        join9(home, "factory/sample repos/copilot-worktrees/prsquad"),
+        join9(home, "Documents/prsquad"),
+        join9(home, "factory/sample repos/prsquad"),
+        join9(home, "factory/sample repos/copilot-worktrees/gated-fix-pipeline"),
+        join9(home, "Documents/gated-fix-pipeline"),
+        join9(home, "factory/sample repos/gated-fix-pipeline")
       ];
       let bestState = null;
       let bestMtime = 0;
       let bestRepo = repoRoot2;
       for (const parent of candidates) {
-        if (existsSync9(parent)) {
+        if (existsSync10(parent)) {
           try {
             const entries = readdirSync4(parent, { withFileTypes: true });
-            const dirs = entries.filter((d) => d.isDirectory()).map((d) => join8(parent, d.name));
+            const dirs = entries.filter((d) => d.isDirectory()).map((d) => join9(parent, d.name));
             dirs.push(parent);
             for (const d of dirs) {
-              const stateFile = join8(d, ".gated-change", "state.json");
-              if (existsSync9(stateFile)) {
+              const stateFile = join9(d, ".gated-change", "state.json");
+              if (existsSync10(stateFile)) {
                 try {
                   const stat = statSync3(stateFile);
                   if (stat.mtimeMs > bestMtime) {
-                    const parsed = JSON.parse(readFileSync7(stateFile, "utf-8"));
+                    const parsed = JSON.parse(readFileSync8(stateFile, "utf-8"));
                     if (parsed) {
                       bestMtime = stat.mtimeMs;
                       bestState = parsed;
@@ -4207,7 +4476,7 @@ async function main() {
   let rawInput = "";
   if (!process.stdin.isTTY) {
     try {
-      rawInput = readFileSync7(0, "utf-8");
+      rawInput = readFileSync8(0, "utf-8");
     } catch {
     }
   }
@@ -4282,13 +4551,20 @@ async function main() {
       process.stdout.write(JSON.stringify(output3) + "\n");
       process.exit(0);
     }
+    const denyReason = auth.reason || `BLOCKED BY POLICY: Prerequisites for ${policy.stage} not satisfied.`;
     const output2 = {
       decision: "deny",
       permissionDecision: "deny",
-      reason: auth.reason || `BLOCKED BY POLICY: Prerequisites for ${policy.stage} not satisfied.`
+      permissionDecisionReason: denyReason,
+      reason: denyReason,
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: denyReason
+      }
     };
     process.stdout.write(JSON.stringify(output2) + "\n");
-    process.exit(auth.denialCode || 1);
+    process.exit(auth.denialCode ?? 1);
   }
   if (auth.lock !== void 0) {
     ctx.lock = auth.lock;

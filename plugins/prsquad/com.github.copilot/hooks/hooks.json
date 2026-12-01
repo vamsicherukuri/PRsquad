@@ -18,13 +18,6 @@
         "timeoutSec": 60
       },
       {
-        "tools": ["agent", "task"],
-        "command": "node",
-        "args": ["${PLUGIN_ROOT}/dist/run-hook.mjs", "hook-intake-ingest"],
-        "powershell": "node \"${PLUGIN_ROOT}/dist/run-hook.mjs\" hook-intake-ingest",
-        "timeoutSec": 15
-      },
-      {
         "tools": ["edit", "edit_file", "write_to_file", "create_file"],
         "command": "node",
         "args": ["${PLUGIN_ROOT}/dist/run-hook.mjs", "hook-enforce-scope"],

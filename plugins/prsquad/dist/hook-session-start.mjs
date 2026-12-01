@@ -8,13 +8,15 @@ import { join as join4 } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-function fetchIssueDeterministic(owner, repo, issueNumber, rootDir = process.cwd(), includeComments = false) {
+function fetchIssueDeterministic(owner, repo, issueNumber, rootDir = process.cwd(), includeComments = false, bypassCache = false) {
   const cacheFile = join(rootDir, ".gated-change", "issue-cache.json");
-  if (existsSync(cacheFile)) {
+  if (!bypassCache && existsSync(cacheFile)) {
     try {
       const rawCache = readFileSync(cacheFile, "utf-8");
       const parsed = JSON.parse(rawCache);
-      if (parsed.number === issueNumber || parsed.id === issueNumber) {
+      const ownerMatches = !parsed.owner || !owner || String(parsed.owner).toLowerCase() === owner.toLowerCase();
+      const repoMatches = !parsed.repo || !repo || String(parsed.repo).toLowerCase() === repo.toLowerCase();
+      if ((parsed.number === issueNumber || parsed.id === issueNumber) && ownerMatches && repoMatches) {
         return {
           owner: parsed.owner || owner,
           repo: parsed.repo || repo,

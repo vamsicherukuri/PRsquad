@@ -273,13 +273,20 @@ async function main() {
       process.exit(0);
     }
 
-    const output: HookOutput = {
+    const denyReason = auth.reason || `BLOCKED BY POLICY: Prerequisites for ${policy.stage} not satisfied.`;
+    const output = {
       decision: "deny",
       permissionDecision: "deny",
-      reason: auth.reason || `BLOCKED BY POLICY: Prerequisites for ${policy.stage} not satisfied.`,
+      permissionDecisionReason: denyReason,
+      reason: denyReason,
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: denyReason,
+      },
     };
     process.stdout.write(JSON.stringify(output) + "\n");
-    process.exit(auth.denialCode || 1);
+    process.exit(auth.denialCode ?? 1);
   }
 
   if (auth.lock !== undefined) {

@@ -82,7 +82,7 @@ async function runLayerB() {
           prompt: "Target issue #3 and proceed with intake triage.",
         },
       });
-      hookOutput = execSync("node plugins/prsquad/dist/hook-intake-ingest.mjs", {
+      hookOutput = execSync("node plugins/prsquad/dist/hook-verify-gate.mjs", {
         cwd: REPO_ROOT,
         input,
         encoding: "utf-8",

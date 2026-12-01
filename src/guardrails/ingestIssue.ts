@@ -12,15 +12,18 @@ export function fetchIssueDeterministic(
   repo: string,
   issueNumber: number,
   rootDir: string = process.cwd(),
-  includeComments: boolean = false
+  includeComments: boolean = false,
+  bypassCache: boolean = false
 ): FetchedIssueData {
-  // 0. Check local issue cache in .gated-change/issue-cache.json
+  // 0. Check local issue cache in .gated-change/issue-cache.json (unless bypassing for clarification refresh)
   const cacheFile = join(rootDir, ".gated-change", "issue-cache.json");
-  if (existsSync(cacheFile)) {
+  if (!bypassCache && existsSync(cacheFile)) {
     try {
       const rawCache = readFileSync(cacheFile, "utf-8");
       const parsed = JSON.parse(rawCache);
-      if (parsed.number === issueNumber || parsed.id === issueNumber) {
+      const ownerMatches = !parsed.owner || !owner || String(parsed.owner).toLowerCase() === owner.toLowerCase();
+      const repoMatches = !parsed.repo || !repo || String(parsed.repo).toLowerCase() === repo.toLowerCase();
+      if ((parsed.number === issueNumber || parsed.id === issueNumber) && ownerMatches && repoMatches) {
         return {
           owner: parsed.owner || owner,
           repo: parsed.repo || repo,

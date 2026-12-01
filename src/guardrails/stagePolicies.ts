@@ -5,18 +5,20 @@
  * Powers the universal stage hook engine without duplicating TypeScript logic.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
-import type { WorkflowState, WorkflowPhase, ApprovalLock, HookInput, HookOutput } from "./types.js";
+import type { WorkflowState, WorkflowPhase, ApprovalLock, HookInput, HookOutput, FetchedIssueData } from "./types.js";
 import {
   loadState,
   saveState,
   saveApprovalLock,
   revokeApprovalLock,
   appendAuditLog,
+  getRepoOwnerAndName,
   isAgentMatch,
 } from "./stateStore.js";
+import { fetchIssueDeterministic, formatIntakePayload } from "./ingestIssue.js";
 import {
   syncWorkflowDashboard,
   loadDashboardState,
@@ -53,6 +55,8 @@ export interface StageContext {
   firstTool?: any;
   input: HookInput;
   rawOutput?: any;
+  fetchedIssue?: FetchedIssueData;
+  intakeFetchError?: string;
 }
 
 export interface PrerequisiteResult {
@@ -391,6 +395,44 @@ export function buildQAHandoffPayload(
 // ---------------------------------------------------------------------------
 // 1. Intake / Triage Policy
 // ---------------------------------------------------------------------------
+function resolveIntakeRepoIdentity(ctx: StageContext): { owner: string; repo: string } {
+  const isValidRepoPart = (s?: string) =>
+    Boolean(s && !s.startsWith(".") && !/\.(json|js|ts|md|txt|ya?ml)$/i.test(s));
+
+  const remoteInfo = getRepoOwnerAndName(ctx.repoRoot);
+  let owner =
+    (isValidRepoPart(remoteInfo.owner) ? remoteInfo.owner : "") ||
+    (isValidRepoPart(ctx.state.issue?.owner) ? ctx.state.issue.owner : "");
+  let repo =
+    (isValidRepoPart(remoteInfo.repo) ? remoteInfo.repo : "") ||
+    (isValidRepoPart(ctx.state.issue?.repo) ? ctx.state.issue.repo : "");
+
+  const prompt = ctx.prompt || "";
+  const jsonOwner = prompt.match(/"owner"\s*:\s*"([^"]+)"/);
+  const jsonRepo = prompt.match(/"repo"\s*:\s*"([^"]+)"/);
+  if (jsonOwner && jsonRepo && isValidRepoPart(jsonOwner[1]) && isValidRepoPart(jsonRepo[1])) {
+    owner = jsonOwner[1];
+    repo = jsonRepo[1];
+  } else {
+    const explicitRepo = prompt.match(
+      /\b(?:repo(?:sitory)?(?:\s*name)?\s*[:=]\s*|\bfor\s+repo\s+)([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\b/i
+    );
+    if (explicitRepo && isValidRepoPart(explicitRepo[1]) && isValidRepoPart(explicitRepo[2])) {
+      owner = explicitRepo[1];
+      repo = explicitRepo[2];
+    }
+  }
+
+  return { owner, repo };
+}
+
+function resolveClarificationRound(ctx: StageContext): number {
+  const stateRound = ctx.state.intakeRound || 0;
+  const promptRoundMatch = (ctx.prompt || "").match(/clarification\s*round\s*[:=(]?\s*(\d+)/i);
+  const promptRound = promptRoundMatch ? parseInt(promptRoundMatch[1], 10) : 0;
+  return Math.max(stateRound, Number.isFinite(promptRound) ? promptRound : 0);
+}
+
 export const IntakePolicy: StagePolicy = {
   stage: "INTAKE",
   agentAliases: ["prsquad-triage", "prsquad-intake", "gated-change-intake", "intake", "triage"],
@@ -402,27 +444,117 @@ export const IntakePolicy: StagePolicy = {
         reason: `DETERMINISTIC_POLICY_BLOCK: Issue is blocked by policy (${ctx.state.pauseReason || "Validation failed"}). Execution halted fail-closed.`,
       };
     }
+
+    const issueNum = ctx.resolvedIssue || ctx.state.issue?.number || 0;
+    if (issueNum > 0) {
+      const { owner, repo } = resolveIntakeRepoIdentity(ctx);
+      const round = resolveClarificationRound(ctx);
+      const refreshFromRemote = round > 0;
+
+      try {
+        const issueData = fetchIssueDeterministic(
+          owner,
+          repo,
+          issueNum,
+          ctx.repoRoot,
+          refreshFromRemote,
+          refreshFromRemote
+        );
+
+        // Deterministic lifecycle guardrail: strictly require OPEN (stop without polluting state.json or audit.jsonl)
+        if (issueData.state && issueData.state.toUpperCase() !== "OPEN") {
+          const issueState = issueData.state.toUpperCase();
+          return {
+            allowed: false,
+            decision: "deny",
+            denialCode: 0,
+            reason: `DETERMINISTIC_POLICY_BLOCK: Issue #${issueData.number} has lifecycle status ${issueState} on GitHub. PRSquad workflows can only be initiated on OPEN issues. Report to the user that execution is blocked because the issue is closed and stop immediately.`,
+          };
+        }
+
+        ctx.fetchedIssue = issueData;
+      } catch (err: any) {
+        ctx.intakeFetchError = err?.message || String(err);
+      }
+    }
+
     return { allowed: true };
   },
 
   buildInputContext(ctx: StageContext): InputContextResult {
-    let addCtx = "";
-    const snap = ctx.state.issueSnapshot;
-    const candidates = [
-      snap && existsSync(snap) ? snap : "",
-      snap ? join(ctx.repoRoot, ".gated-change", snap) : "",
-      join(ctx.repoRoot, ".gated-change", "issue-cache.json"),
-    ].filter(Boolean);
-    const cachePath = candidates.find((p) => existsSync(p));
-    if (cachePath) {
-      try {
-        const cached = JSON.parse(readFileSync(cachePath, "utf-8"));
-        addCtx = `### 📋 Authority Issue Specification (Cached Snapshot)\n\`\`\`json\n${JSON.stringify(cached, null, 2)}\n\`\`\`\n`;
-      } catch {}
+    const round = resolveClarificationRound(ctx);
+    let issueData = ctx.fetchedIssue;
+
+    // Fallback to cached snapshot on disk if checkPrerequisites did not resolve an issue number
+    if (!issueData) {
+      const snap = ctx.state.issueSnapshot;
+      const candidates = [
+        snap && existsSync(snap) ? snap : "",
+        snap ? join(ctx.repoRoot, ".gated-change", snap) : "",
+        join(ctx.repoRoot, ".gated-change", "issue-cache.json"),
+      ].filter(Boolean);
+      const cachePath = candidates.find((p) => existsSync(p));
+      if (cachePath) {
+        try {
+          const cached = JSON.parse(readFileSync(cachePath, "utf-8"));
+          if (cached && typeof cached === "object") {
+            issueData = {
+              owner: cached.owner || ctx.state.issue?.owner || "",
+              repo: cached.repo || ctx.state.issue?.repo || "",
+              number: cached.number ?? cached.id ?? ctx.resolvedIssue ?? 0,
+              title: cached.title ?? "",
+              body: cached.body ?? "",
+              author: cached.author ?? "cached-author",
+              labels: cached.labels ?? [],
+              comments: cached.comments ?? [],
+              state: (cached.state ?? "OPEN").toUpperCase(),
+            };
+          }
+        } catch {}
+      }
     }
-    return {
-      additionalContext: addCtx || undefined,
-    };
+
+    if (issueData) {
+      // On clarification rounds (> 0), refresh issue-cache.json with the newly fetched body & comments
+      if (round > 0) {
+        try {
+          const cacheDir = join(ctx.repoRoot, ".gated-change");
+          if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+          writeFileSync(
+            join(cacheDir, "issue-cache.json"),
+            JSON.stringify(
+              { ...issueData, cachedAt: new Date().toISOString(), source: `clarification-round-${round}` },
+              null,
+              2
+            ),
+            "utf-8"
+          );
+        } catch {}
+      }
+
+      const payload = formatIntakePayload(issueData, round);
+      const prompt = ctx.prompt || "";
+      const enrichedPrompt = prompt.includes("PRE_FETCHED_ISSUE_PAYLOAD")
+        ? prompt
+        : `${prompt}\n\nPRE_FETCHED_ISSUE_PAYLOAD:\n${payload}`;
+
+      return {
+        modifiedPrompt: enrichedPrompt,
+        modifiedArgs: {
+          ...ctx.toolArgs,
+          prompt: enrichedPrompt,
+        },
+        additionalContext: `PRE_FETCHED_ISSUE_PAYLOAD:\n${payload}`,
+      };
+    }
+
+    if (ctx.intakeFetchError) {
+      return {
+        additionalContext: `ISSUE_INGESTION_NOTICE: Could not pre-fetch issue #${ctx.resolvedIssue} via gh CLI: ${ctx.intakeFetchError}. Specialist should return FETCH_FAILED.`,
+      };
+    }
+
+    return {};
   },
 
   validateOutput(rawOutput: any, ctx: StageContext): StageValidationResult {
